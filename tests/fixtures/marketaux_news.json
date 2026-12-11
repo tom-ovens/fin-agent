@@ -1,0 +1,24 @@
+{
+  "meta": {
+    "found": 1,
+    "returned": 1
+  },
+  "data": [
+    {
+      "uuid": "article-001",
+      "title": "Sample company reports annual results",
+      "description": "A concise financial news summary.",
+      "url": "https://example.com/news/results?utm_source=marketaux",
+      "source": "Example Finance",
+      "language": "en",
+      "published_at": "2025-01-15T08:30:00.000000Z",
+      "entities": [
+        {
+          "symbol": "SAMPLE",
+          "name": "Sample Company",
+          "sentiment_score": 0.42
+        }
+      ]
+    }
+  ]
+}

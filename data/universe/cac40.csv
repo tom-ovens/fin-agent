@@ -1,0 +1,41 @@
+ticker,name,isin,sector,aliases,marketaux_symbol,exclude_patterns
+AC.PA,Accor,FR0000120404,Consumer Discretionary,,
+AI.PA,Air Liquide,FR0000120073,Industrials,,
+AIR.PA,Airbus,NL0000235190,Industrials,,AIR.PA
+MT.AS,ArcelorMittal,LU1598757687,Materials,,
+CS.PA,AXA,FR0000120628,Financials,,,
+BNP.PA,BNP Paribas,FR0000131104,Financials,,BNP.PA
+EN.PA,Bouygues,FR0000120503,Industrials,,EN.PA
+BVI.PA,Bureau Veritas,FR0006174348,Industrials,,BVI.PA
+CAP.PA,Capgemini,FR0000125338,Information Technology,,CAP.PA
+CA.PA,Carrefour,FR0000120172,Consumer Staples,,CA.PA
+ACA.PA,Credit Agricole,FR0000045072,Financials,,
+BN.PA,Danone,FR0000120644,Consumer Staples,,BN.PA
+DSY.PA,Dassault Systemes,FR0014003TT8,Information Technology,,
+FGR.PA,Eiffage,FR0000130452,Industrials,,FGR.PA
+ENGI.PA,Engie,FR0010208488,Utilities,,
+EL.PA,EssilorLuxottica,FR0000121667,Health Care,,EL.PA
+ERF.PA,Eurofins Scientific,FR0014000MR3,Health Care,,ERF.PA
+ENX.PA,Euronext,NL0006294274,Financials,,ENX.PA
+RMS.PA,Hermes,FR0000052292,Consumer Discretionary,,
+KER.PA,Kering,FR0000121485,Consumer Discretionary,,KER.PA
+OR.PA,L'Oreal,FR0000120321,Consumer Staples,,
+LR.PA,Legrand,FR0010307819,Industrials,,LR.PA
+MC.PA,LVMH,FR0000121014,Consumer Discretionary,LVMH|Louis Vuitton|Moet Hennessy,
+ML.PA,Michelin,FR001400AJ45,Consumer Discretionary,,ML.PA
+ORA.PA,Orange,FR0000133308,Communication Services,,ORA.PA
+RI.PA,Pernod Ricard,FR0000120693,Consumer Staples,,
+PUB.PA,Publicis Groupe,FR0000130577,Communication Services,,
+RNO.PA,Renault,FR0000131906,Consumer Discretionary,,
+SAF.PA,Safran,FR0000073272,Industrials,,
+SGO.PA,Saint-Gobain,FR0000125007,Industrials,,
+SAN.PA,Sanofi,FR0000120578,Health Care,Sanofi,
+SU.PA,Schneider Electric,FR0000121972,Industrials,,
+GLE.PA,Societe Generale,FR0000130809,Financials,,
+STLAP.PA,Stellantis,NL00150001Q9,Consumer Discretionary,,
+STMPA.PA,STMicroelectronics,NL0000226223,Information Technology,,
+HO.PA,Thales,FR0000121329,Industrials,,
+TTE.PA,TotalEnergies,FR0000120271,Energy,Total|TotalEnergies,,\btotal\s+(?:de|des|du|la|les|pour|en|sur)\b
+URW.PA,Unibail-Rodamco-Westfield,FR0013326246,Real Estate,,
+VIE.PA,Veolia,FR0000124141,Utilities,,
+DG.PA,Vinci,FR0000125486,Industrials,,

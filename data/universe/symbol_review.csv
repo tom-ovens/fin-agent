@@ -1,0 +1,2 @@
+ticker,name,isin,candidate_symbol,candidate_name,candidate_type,candidate_country,reason
+CS.PA,AXA,FR0000120628,CSNV.PA,,,,Unverified legacy mapping differs from the universe ticker; verify entity name and ISIN

@@ -1,0 +1,12 @@
+{
+  "data": [
+    {
+      "symbol": "SAMP.XPAR",
+      "name": "Sample Company",
+      "type": "equity",
+      "exchange": "XPAR",
+      "exchange_long": "Euronext Paris",
+      "country": "France"
+    }
+  ]
+}

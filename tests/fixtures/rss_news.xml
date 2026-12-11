@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <item>
+      <title>Airbus results announced</title>
+      <link>https://news.example/airbus?utm_source=feed</link>
+      <description>&lt;p&gt;Air Liquide also reported results.&lt;/p&gt;</description>
+      <pubDate>Fri, 03 Jan 2025 09:00:00 GMT</pubDate>
+    </item>
+    <item>
+      <title>Le total des ventes progresse</title>
+      <link>https://news.example/total-sales</link>
+      <description>Résumé de marché sans entreprise identifiée.</description>
+      <pubDate>Thu, 02 Jan 2025 09:00:00 GMT</pubDate>
+    </item>
+    <item>
+      <title>TotalEnergies annonce un investissement</title>
+      <link>https://news.example/totalenergies</link>
+      <description>La société présente son projet.</description>
+      <pubDate>Wed, 01 Jan 2025 09:00:00 GMT</pubDate>
+    </item>
+  </channel>
+</rss>
