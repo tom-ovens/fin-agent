@@ -4,7 +4,7 @@ import pandas as pd
 import pytest
 
 from finagent.market.factors import MarketFactor
-from finagent.moves import compute_daily_moves
+from finagent.moves import compute_daily_moves, top8move
 
 
 def _stock_prices(closes: list[float], start: date = date(2025, 1, 1)) -> pd.DataFrame:
@@ -66,3 +66,26 @@ def test_factor_basis_point_change_uses_approved_yield_convention():
 
     assert move.change == pytest.approx(10)
     assert move.change_unit == "basis_points"
+
+
+def test_top8move_ranks_largest_absolute_changes_when_scores_are_unavailable():
+    rows = []
+    for index in range(9):
+        ticker = f"STOCK{index}.PA"
+        rows.extend(
+            [
+                {"ticker": ticker, "date": date(2025, 1, 2), "close": 100.0},
+                {"ticker": ticker, "date": date(2025, 1, 3), "close": 101.0 + index},
+            ]
+        )
+
+    top_moves = top8move(
+        pd.DataFrame(rows),
+        pd.DataFrame(),
+        [],
+        date(2025, 1, 3),
+    )
+
+    assert len(top_moves) == 8
+    assert top_moves[0].asset == "STOCK8.PA"
+    assert top_moves[-1].asset == "STOCK1.PA"

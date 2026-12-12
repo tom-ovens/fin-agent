@@ -77,6 +77,30 @@ def compute_daily_moves(
     return moves
 
 
+def top8move(
+    stock_prices: pd.DataFrame,
+    factor_prices: pd.DataFrame,
+    factors: list[MarketFactor],
+    target_date: date,
+    *,
+    z_window: int = Z_SCORE_WINDOW,
+) -> list[MarketMove]:
+    """Return the eight most unusual moves, or largest absolute changes without scores."""
+    moves = compute_daily_moves(
+        stock_prices,
+        factor_prices,
+        factors,
+        target_date,
+        z_window=z_window,
+    )
+    scored = [move for move in moves if move.z_score is not None]
+    if scored:
+        ranked = sorted(scored, key=lambda move: abs(move.z_score or 0), reverse=True)
+    else:
+        ranked = sorted(moves, key=lambda move: abs(move.change), reverse=True)
+    return ranked[:8]
+
+
 def _move_for_series(
     frame: pd.DataFrame,
     *,
