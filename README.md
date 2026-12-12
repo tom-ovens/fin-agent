@@ -120,6 +120,29 @@ does not extract figures from PDF press releases, handle half-year or quarterly
 press-release figures, or extract qualitative guidance; those remain out of
 scope for this implementation.
 
+## Retrieval baseline (phase 4-1)
+`finagent index-chunks` builds retrieval passages, source aliases and citation
+metadata from filing chunks, news, staged earnings PDFs and five local ESEF
+annual reports. It keeps low-text and boilerplate-candidate passages, deduplicates
+exact attachment text for indexing, and retains every filing alias.
+
+Use `finagent embed-chunks --model text-embedding-3-small --estimate-only`
+to estimate a paid embedding run, then add `--confirm-estimate` to execute it.
+The cached vectors are stored under the git-ignored `data/cache/embeddings/`
+directory. Search with:
+
+```bash
+uv run finagent search --query "Hermes H1 2026 revenue" --ticker RMS.PA --mode hybrid
+uv run finagent search --query "chiffre d'affaires LVMH" --ticker MC.PA --mode bm25 --as-of 2026-07-28
+uv run finagent search --query "first-half sales" --ticker RMS.PA --mode dense --include-untagged
+```
+
+The default hybrid mode uses reciprocal-rank fusion with k=60 after ticker,
+document-type and Europe/Paris as-of filters. Search results cite filing/page
+or source URL and date when available. No abstention threshold is implemented
+yet; the manual failure review is in
+[`docs/eval_failure_review.md`](docs/eval_failure_review.md).
+
 ## Status
 - [ ] Phase 1: universe + prices/volumes + data quality
 - [x] Phase 2: Marketaux + RSS news connectors and entity tagging

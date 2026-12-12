@@ -311,3 +311,25 @@
   into separate metrics.
 - Trade-offs: the concise key reflects the confirmed row label while source
   concept distinctions, locators, and conflict detection remain explicit.
+
+## 023 - Retrieval baseline with DuckDB and OpenAI embeddings
+- Context: phase 4 needs a reproducible retrieval baseline over the stored
+  filing, news, PDF and local ESEF text corpora. The provider and vector-store
+  decisions are constrained by Windows/Docker portability and the existing
+  DuckDB/Parquet stack.
+- Decision: keep DuckDB/Parquet and brute-force cosine search; do not add a
+  dedicated vector database or reranker in phase 4-1. Chunk text at roughly
+  400 tokens with 50-token overlap, retain low-text and boilerplate candidates,
+  and preserve document/page/source URL provenance on every passage.
+- Decision: use reciprocal-rank fusion by default with k=60, filtering ticker,
+  document type and as-of date before ranking. Apply as-of as the inclusive end
+  of the Europe/Paris calendar day. Untagged news are excluded by default unless
+  `--include-untagged` is set.
+- Decision: use `text-embedding-3-small` for the full corpus. Use
+  `text-embedding-3-large` only for gold documents plus a deterministic random
+  sample because a full-corpus large-model estimate exceeds the $2 budget.
+  Cache vectors by `(model_id, chunk_content_hash)` and use no paid call twice.
+- Alternatives: LanceDB or Chroma, local BGE-M3 embeddings, and a reranker.
+- Trade-offs: DuckDB avoids a new dependency and can scan the current corpus
+  quickly, while exact duplicate attachments are indexed once with all filing
+  aliases retained for citations and filters.

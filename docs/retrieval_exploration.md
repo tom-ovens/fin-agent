@@ -2,7 +2,7 @@
 
 ## Scope and status
 
-This is an exploration report based on the files currently stored locally. No production retrieval index was built, no package was installed, no embedding or reranker model was downloaded, and no hosted API was called. The exploration spend is **$0**.
+This is an exploration report based on the files currently stored locally. No production retrieval index was built, no package was installed, and no local embedding or reranker model was downloaded. A capped OpenAI embedding pilot was subsequently run: the provider reported **318,865 input tokens**, corresponding to an estimated **$0.00638** at the documented rate. No reranker was run.
 
 The 30 draft questions are in `data/eval/pilot_questions.jsonl`. Every question has `reviewed: false`; gold IDs were checked against the stored corpus and the non-empty gold IDs are present. These are draft labels, not manually verified ground truth.
 
@@ -163,7 +163,7 @@ Specifications below were checked against provider/model documentation on 2026-1
 
 The OpenAI cost estimate for the actual planned sample is **426,236 estimated tokens**: 1,693,946 passage characters, 8,303 news title/description characters, and 2,693 question characters, divided by four. At the fetched OpenAI rate, the estimate is **$0.00853**, well under the $2 cap. This is an estimate, not actual tokenizer usage or spend.
 
-The user selected OpenAI, but `OPENAI_API_KEY` was absent from the environment check. No API request was made, no embedding cache was created, and actual cost remains **$0**. Dense-only and hybrid semantic measurements are therefore pending. Before any future request, cache vectors by `(model, chunk_content_hash)`; `.gitignore` now excludes `data/cache/embeddings/`. Never log or read the key value.
+The first environment check found no key, so the initial report had no API usage. After the user configured the key, the pilot embedded **1,226 unique inputs** out of 1,487 requested passage/news/question texts: identical texts shared cached vectors. OpenAI reported **318,865 prompt tokens**, or **$0.00638 estimated** at $0.02/1M tokens; actual billing may differ. The byte-based conservative preflight ceiling was $0.035, below the approved $2 limit. The cache uses `(model, SHA-256 of exact input text)`; `.gitignore` excludes `data/cache/embeddings/`. A second run reused all 1,226 cached vectors and made no API calls.
 
 ## 4. Pilot evaluation
 
@@ -171,35 +171,41 @@ The user selected OpenAI, but `OPENAI_API_KEY` was absent from the environment c
 
 The 30 draft questions cover exact terms, paraphrase, numeric lookup, cross-language retrieval, ticker filters, date cutoffs, news events, multi-chunk answers and no-answer cases. Four have an empty `gold_chunk_ids`: three date-cutoff questions and one question about intraday VWAP, which is not present in the text corpus. All gold IDs refer to stored page chunks or news items.
 
-For a reproducible local baseline, BM25Okapi-style scoring was freshly run over all 9,641 filing chunks and 25 news title/description texts. Text was lowercased, Unicode accents normalized, and split into alphanumeric tokens; no stemming or stop-word list was used. The ticker and `published_at <= as_of_date` filters were applied before ranking, with up to 10 results per question. This is a lexical baseline, not a production search implementation.
+All three variants below use the **same 30-document sample**, split into 1,432 passages, plus 25 news title/description texts. Identical texts reuse embeddings but retain separate source rows. Each passage result is aggregated to its original page-chunk ID using the best passage score. Questions use OpenAI embeddings for cosine similarity. For BM25Okapi-style scoring, text is lowercased, accents normalized and split into alphanumeric tokens, without stemming or stop words; inverse-document frequencies use the whole sample.
 
-The earlier one-off BM25 script was not saved, and its reported metrics could not be reproduced exactly. The tables here replace those one-off values with this explicitly described full-corpus run; do not combine the two runs.
+Ticker and publication-date filters were applied before ranking; this pilot compares the first ten characters of stored publication timestamps to the date cutoff, rather than implementing a Europe/Paris end-of-day boundary. RRF uses `k=60` on the top 100 distinct parent chunks per path. Results contain up to 10 distinct parent chunks. The per-path ranks and top-10 IDs are saved in the ignored `data/cache/embeddings/retrieval_pilot_results.json`. This is an experimental script, not a production search implementation.
+
+**Correction:** the previous full-corpus baseline incorrectly labelled “any gold in the top 10” as hit@1; its hit@1 and associated interpretation must not be used. It also used a different corpus and granularity from this embedding pilot. The comparable metrics below calculate hit@1 only when the first result is a gold ID.
 
 ### Results by question type
 
-Metrics are averages across answerable questions only. For multi-chunk questions, recall is the fraction of gold IDs present in the top k. Dense and hybrid columns are pending because no embeddings were generated.
+Metrics are averages across the 26 answerable questions only. For multi-chunk questions, recall is the fraction of gold IDs present in the top k. All labels remain unreviewed.
 
-| Question type | Answerable n | BM25 hit@1 | BM25 recall@5 | BM25 recall@10 | BM25 MRR | Dense only | BM25 + dense RRF | RRF + reranker |
-|---|---:|---:|---:|---:|---:|---|---|---|
-| Cross-language | 4 | 0.000 | 0.000 | 0.000 | 0.000 | Not run | Not run | Not run |
-| Exact term / named entity | 5 | 0.800 | 0.800 | 0.800 | 0.667 | Not run | Not run | Not run |
-| Multi-chunk | 2 | 0.500 | 0.250 | 0.500 | 0.500 | Not run | Not run | Not run |
-| News event | 3 | 1.000 | 1.000 | 1.000 | 1.000 | Not run | Not run | Not run |
-| Numeric lookup | 8 | 0.875 | 0.750 | 0.875 | 0.450 | Not run | Not run | Not run |
-| Paraphrase | 3 | 0.667 | 0.667 | 0.667 | 0.667 | Not run | Not run | Not run |
-| Ticker-filtered | 1 | 0.000 | 0.000 | 0.000 | 0.000 | Not run | Not run | Not run |
-| Date-bound, empty gold | 0 (3 empty-gold cases) | N/A | N/A | N/A | N/A | Not run | Not run | Not run |
-| No-answer, empty gold | 0 (1 empty-gold case) | N/A | N/A | N/A | N/A | Not run | Not run | Not run |
-| **All answerable** | **26** | **0.654** | **0.596** | **0.654** | **0.497** | **Not run** | **Not run** | **Not run** |
+| Variant | hit@1 | recall@5 | recall@10 | MRR |
+|---|---:|---:|---:|---:|
+| BM25 | 0.462 | 0.769 | 0.808 | 0.587 |
+| Dense | 0.500 | 0.692 | 0.769 | 0.554 |
+| BM25 + dense RRF | 0.423 | 0.769 | 0.846 | 0.588 |
+| RRF + reranker | Not run | Not run | Not run | Not run |
 
-| Question language | Total questions | Answerable n | hit@1 | recall@5 | recall@10 | MRR |
-|---|---:|---:|---:|---:|---:|---:|
-| English | 16 | 12 | 0.833 | 0.708 | 0.833 | 0.494 |
-| French | 14 | 14 | 0.500 | 0.500 | 0.500 | 0.500 |
+| Question type | n | BM25 hit@1 / R@5 / R@10 / MRR | Dense hit@1 / R@5 / R@10 / MRR | RRF hit@1 / R@5 / R@10 / MRR |
+|---|---:|---|---|---|
+| Cross-language | 4 | .000 / .250 / .500 / .161 | .000 / .250 / .500 / .108 | .000 / .250 / .750 / .186 |
+| Exact term | 5 | .800 / .800 / .800 / .800 | .800 / .800 / .800 / .800 | .800 / .800 / .800 / .800 |
+| Multi-chunk | 2 | .000 / .500 / .500 / .250 | .500 / .500 / .500 / .500 | .000 / .500 / .500 / .250 |
+| News event | 3 | 1.000 / 1.000 / 1.000 / 1.000 | 1.000 / 1.000 / 1.000 / 1.000 | 1.000 / 1.000 / 1.000 / 1.000 |
+| Numeric lookup | 8 | .250 / .875 / .875 / .483 | .500 / .750 / .875 / .570 | .375 / .875 / .875 / .625 |
+| Paraphrase | 3 | .667 / 1.000 / 1.000 / .750 | .333 / 1.000 / 1.000 / .467 | .333 / 1.000 / 1.000 / .611 |
+| Ticker-filtered | 1 | 1.000 / 1.000 / 1.000 / 1.000 | .000 / .000 / .000 / .000 | .000 / 1.000 / 1.000 / .200 |
 
-The 3 date-bound questions and the single no-answer question are excluded from answerable relevance metrics. The BM25 run returned candidates for all four; these are possible false positives, not reviewed relevance judgements. Across the 300 returned top-10 rows, there were **0 ticker or as-of-date filter violations**. The poor cross-language result is a concrete reason to test multilingual dense retrieval once an approved credential is available.
+| Language | Answerable n | BM25 hit@1 / R@5 / R@10 / MRR | Dense hit@1 / R@5 / R@10 / MRR | RRF hit@1 / R@5 / R@10 / MRR |
+|---|---:|---|---|---|
+| English | 12 | .500 / .917 / .917 / .669 | .583 / .750 / .833 / .630 | .417 / .917 / 1.000 / .650 |
+| French | 14 | .429 / .643 / .714 / .516 | .429 / .643 / .714 / .488 | .429 / .643 / .714 / .534 |
 
-For a future hybrid run, log each path’s rank before fusion and apply metadata filters first. Use Reciprocal Rank Fusion, for example `score(d) = Σ 1 / (k + rank_path(d))` with a documented `k` (initially 60), then report the same metrics by question type and language. Keep the four empty-gold cases to measure abstention/false-positive behavior.
+Three date-bound questions and one no-answer question have empty gold lists and are excluded from those metrics. Each variant returned candidates for two of the four cases (one date-bound and the no-answer case); these are candidate false positives, not reviewed relevance judgements. Independently checking each variant's 249 returned top-10 rows found **0 ticker and 0 date-filter violations** under the pilot's date comparison.
+
+RRF has the highest recall@10 on this small sample, while dense has the highest hit@1. For the four cross-language cases, RRF retrieved a gold chunk in the top 10 for three, versus two for BM25 and dense, but no variant put a gold chunk first. These small, unreviewed samples and potentially incomplete gold labels do not establish production quality or statistical significance.
 
 ### Reranking candidate
 
@@ -244,7 +250,7 @@ Use a stable chunk ID derived from source record, page/locator, passage offsets 
 
 ### Open decisions for review
 
-- Confirm whether to proceed with OpenAI embeddings after `OPENAI_API_KEY` is configured in the environment. The key must not be pasted into chat or stored in source files.
+- Decide whether to expand the OpenAI embedding evaluation beyond the capped pilot after reviewing the draft labels. The key must not be pasted into chat or stored in source files.
 - Decide whether to test local BGE-M3; its weights alone are about 2.27 GB and speed remains unknown until installation, which requires approval.
 - Approve or adjust the ~400-token passage target and ~50-token overlap after reviewing table/heading behavior.
 - Review the 30 `reviewed:false` questions and gold IDs before treating evaluation changes as meaningful.
