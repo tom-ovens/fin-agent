@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           targetNamespace="https://example.test/taxonomy"
+           xmlns:ex="https://example.test/taxonomy"
+           elementFormDefault="qualified">
+  <xs:element name="Revenue" type="xs:decimal" nillable="true"/>
+  <xs:element name="Profit" type="xs:decimal" nillable="true"/>
+  <xs:element name="Assets" type="xs:decimal" nillable="true"/>
+  <xs:element name="BasicEarningsLossPerShare" type="xs:decimal" nillable="true"/>
+  <xs:element name="CustomMetric" type="xs:decimal" nillable="true"/>
+  <xs:element name="Text" type="xs:string"/>
+</xs:schema>

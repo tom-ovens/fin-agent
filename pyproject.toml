@@ -19,6 +19,7 @@ dependencies = [
     "pyyaml>=6.0.4",
     "feedparser>=6.0.14",
     "pymupdf>=1.26,<2",
+    "arelle-release==2.48.1",
 ]
 
 [project.scripts]

@@ -9,6 +9,14 @@ import pandas as pd
 import typer
 
 from finagent.exposures import load_exposures
+from finagent.facts.extractor import (
+    ArelleFactExtractor,
+    XbrlExtractionError,
+    discover_xbrl_packages,
+)
+from finagent.facts.models import has_dimensions
+from finagent.facts.registry import load_metric_registry, map_financial_facts
+from finagent.facts.storage import read_xbrl_facts, upsert_xbrl_facts
 from finagent.filings.info_financiere import (
     InfoFinanciereProvider,
     MissingFilingAttachmentError,
@@ -52,10 +60,12 @@ from finagent.universe import (
 )
 from finagent.validation import (
     filings_coverage_report,
+    financial_fact_coverage,
     news_coverage_report,
     normalize_company_name,
     validate_factor_prices,
     validate_filings,
+    validate_financial_facts,
     validate_news,
     validate_prices,
 )
@@ -66,6 +76,9 @@ FACTOR_PRICES_PATH = Path("data/parquet/factor_prices.parquet")
 NEWS_PATH = Path("data/parquet/news.parquet")
 FILINGS_PATH = Path("data/parquet/filings.parquet")
 FILING_CHUNKS_PATH = Path("data/parquet/filing_chunks.parquet")
+RAW_XBRL_FACTS_PATH = Path("data/parquet/xbrl_facts_raw.parquet")
+FINANCIAL_FACTS_PATH = Path("data/parquet/financial_facts.parquet")
+XBRL_FILINGS_DIR = Path("data/raw/filings")
 SYMBOL_REVIEW_PATH = Path("data/universe/symbol_review.csv")
 FILINGS_REVIEW_PATH = Path("data/universe/filings_reconciliation_review.csv")
 
@@ -245,6 +258,111 @@ def ingest_filings(
             f"Attachment unavailable (HTTP 404); filing metadata retained for retry: "
             f"{missing.filing_id} - {missing.url}",
             err=True,
+        )
+
+
+@app.command("extract-facts")
+def extract_facts(
+    filing_id: Annotated[
+        str | None,
+        typer.Option("--filing-id", help="Exact filing ID or LOCAL package ID to extract."),
+    ] = None,
+    ticker: Annotated[
+        str | None,
+        typer.Option("--ticker", help="Extract every local XBRL package for this ticker."),
+    ] = None,
+) -> None:
+    """Extract numeric facts from local XBRL packages without network access."""
+    if bool(filing_id) == bool(ticker):
+        raise typer.BadParameter("Provide exactly one of --filing-id or --ticker.")
+
+    universe = _load_universe()
+    if ticker:
+        ticker = ticker.strip().upper()
+        if ticker not in {stock.ticker for stock in universe}:
+            raise typer.BadParameter(f"Unknown CAC 40 ticker: {ticker}")
+    filing_metadata = read_filings(FILINGS_PATH) if FILINGS_PATH.is_file() else pd.DataFrame()
+    try:
+        packages = discover_xbrl_packages(XBRL_FILINGS_DIR, universe, filing_metadata)
+        selected = [
+            package
+            for package in packages
+            if (filing_id and package.filing_id == filing_id)
+            or (ticker and package.ticker == ticker)
+        ]
+        if not selected:
+            selector = f"filing ID {filing_id}" if filing_id else f"ticker {ticker}"
+            raise XbrlExtractionError(f"No local XBRL package found for {selector}")
+
+        extractor = ArelleFactExtractor()
+        raw_facts = [fact for package in selected for fact in extractor.extract(package)]
+        mapped_facts = map_financial_facts(raw_facts, load_metric_registry())
+        raw_count = upsert_xbrl_facts(raw_facts, RAW_XBRL_FACTS_PATH)
+        mapped_count = upsert_xbrl_facts(mapped_facts, FINANCIAL_FACTS_PATH)
+    except (FileNotFoundError, OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+    typer.echo(f"Extracted {len(raw_facts)} numeric source facts from {len(selected)} package(s).")
+    typer.echo(f"{RAW_XBRL_FACTS_PATH} contains {raw_count} unique source facts.")
+    typer.echo(f"{FINANCIAL_FACTS_PATH} contains {mapped_count} mapped facts.")
+
+
+@app.command("facts-show")
+def facts_show(
+    ticker: Annotated[str, typer.Option("--ticker", help="CAC 40 ticker, e.g. MC.PA.")],
+    metric: Annotated[
+        str, typer.Option("--metric", help="Exact metric key from config/metrics.yaml.")
+    ],
+    period: Annotated[
+        str | None,
+        typer.Option("--period", help="Optional period-end date or year prefix."),
+    ] = None,
+    include_dimensions: Annotated[
+        bool,
+        typer.Option("--include-dimensions", help="Include segment and other dimensional facts."),
+    ] = False,
+) -> None:
+    """Show mapped facts, consolidated by default, with their source locators."""
+    if not FINANCIAL_FACTS_PATH.is_file():
+        raise typer.BadParameter(
+            f"No mapped financial facts at {FINANCIAL_FACTS_PATH}; run extract-facts first."
+        )
+    facts = read_xbrl_facts(FINANCIAL_FACTS_PATH)
+    selected = facts.loc[
+        facts["ticker"].astype(str).eq(ticker.strip().upper())
+        & facts["metric"].astype(str).eq(metric.strip())
+    ]
+    if not include_dimensions:
+        selected = selected.loc[selected["dimensions"].map(lambda value: not has_dimensions(value))]
+    if period:
+        period_filter = period.strip()
+        selected = selected.loc[
+            selected["period_end"].astype(str).str.startswith(period_filter)
+            | selected["period_start"].astype(str).str.startswith(period_filter)
+        ]
+    else:
+        available_periods = selected["period_end"].dropna()
+        if not available_periods.empty:
+            latest_period = available_periods.max()
+            selected = selected.loc[selected["period_end"].eq(latest_period)]
+    if selected.empty:
+        dimension_note = "" if include_dimensions else " consolidated"
+        typer.echo(f"No{dimension_note} mapped facts found for {ticker} / {metric}.")
+        return
+
+    for row in selected.sort_values(["period_end", "source_locator"]).itertuples(index=False):
+        start = str(row.period_start) if pd.notna(row.period_start) else "instant"
+        end = str(row.period_end) if pd.notna(row.period_end) else "unknown"
+        basis = row.basis or "unmapped"
+        mapping_reviewed = (
+            str(row.mapping_reviewed).lower() if pd.notna(row.mapping_reviewed) else "n/a"
+        )
+        notes = f"; notes={row.mapping_notes}" if pd.notna(row.mapping_notes) else ""
+        dimensions = f" dimensions={row.dimensions}" if include_dimensions else ""
+        typer.echo(
+            f"{row.ticker} {row.metric}: {row.value} {row.unit or ''}; "
+            f"period={start}..{end}; basis={basis}; mapping_reviewed={mapping_reviewed}; "
+            f"source={row.source_locator}{notes}{dimensions}"
         )
 
 
@@ -445,6 +563,38 @@ def validate() -> None:
         typer.echo(
             f"  {coverage.ticker}: {coverage.coverage_status}; types={types}; "
             f"last_published={last_published}"
+        )
+
+    if RAW_XBRL_FACTS_PATH.is_file() or FINANCIAL_FACTS_PATH.is_file():
+        raw_facts = (
+            read_xbrl_facts(RAW_XBRL_FACTS_PATH)
+            if RAW_XBRL_FACTS_PATH.is_file()
+            else pd.DataFrame()
+        )
+        mapped_facts = (
+            read_xbrl_facts(FINANCIAL_FACTS_PATH)
+            if FINANCIAL_FACTS_PATH.is_file()
+            else pd.DataFrame()
+        )
+        reports.append(validate_financial_facts(raw_facts, mapped_facts, universe))
+        registry = load_metric_registry()
+        coverage = financial_fact_coverage(
+            mapped_facts,
+            universe,
+            list(registry.metrics),
+        )
+        typer.echo("Financial fact coverage by ticker and metric (consolidated row counts):")
+        typer.echo("ticker\t" + "\t".join(registry.metrics))
+        for stock in universe:
+            typer.echo(
+                stock.ticker
+                + "\t"
+                + "\t".join(str(coverage[stock.ticker][metric]) for metric in registry.metrics)
+            )
+    else:
+        typer.echo(
+            f"INFO: No XBRL facts at {RAW_XBRL_FACTS_PATH} or {FINANCIAL_FACTS_PATH}; "
+            "financial-fact checks skipped."
         )
 
     for report in reports:

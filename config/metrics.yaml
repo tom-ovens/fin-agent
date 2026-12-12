@@ -1,0 +1,125 @@
+metrics:
+  revenue:
+    - concept_qname: ifrs-full:RevenueFromContractsWithCustomers
+      basis: ifrs
+      applies_to: [AI.PA]
+      notes: IFRS revenue from contracts with customers.
+      reviewed: true
+    - concept_qname: ifrs-full:RevenueFromContractsWithCustomers
+      basis: ifrs
+      applies_to: [TTE.PA]
+      notes: Includes excise taxes; TotalEnergies refers to this measure as "sales" in its press release.
+      reviewed: true
+    - concept_qname: ifrs-full:Revenue
+      basis: ifrs
+      applies_to: [MC.PA]
+      notes: LVMH IFRS revenue concept.
+      reviewed: true
+  net_sales:
+    - concept_qname: ifrs-full:RevenueFromSaleOfGoods
+      basis: ifrs
+      applies_to: [SAN.PA]
+      notes: Sanofi revenue from sale of goods; distinct from other revenue.
+      reviewed: true
+  other_revenue:
+    - concept_qname: ifrs-full:OtherRevenue
+      basis: ifrs
+      applies_to: [SAN.PA]
+      notes: Sanofi other revenue; distinct from net sales.
+      reviewed: true
+  interest_revenue:
+    - concept_qname: ifrs-full:RevenueFromInterest
+      basis: bank_specific
+      applies_to: [BNP.PA]
+      notes: BNP Paribas interest revenue; separate from other bank revenue measures and not equivalent to generic IFRS revenue.
+      reviewed: true
+  insurance_revenue:
+    - concept_qname: ifrs-full:InsuranceRevenue
+      basis: bank_specific
+      applies_to: [BNP.PA]
+      notes: BNP Paribas insurance revenue; separate from other bank revenue measures and not equivalent to generic IFRS revenue.
+      reviewed: true
+  bank_revenues_from_continuing_activities:
+    - concept_qname: bnpp:RevenuesFromContinuingActivities
+      basis: bank_specific
+      applies_to: [BNP.PA]
+      notes: BNP Paribas continuing-activities revenue; not equivalent to generic IFRS revenue.
+      reviewed: false
+  revenue_excluding_excise_tax:
+    - concept_qname: tot:RevenueFromContractsWithCustomersExcludingExciseTax
+      basis: adjusted
+      applies_to: [TTE.PA]
+      notes: Excludes excise taxes; separate from TotalEnergies "sales" and IFRS revenue including excise taxes.
+      reviewed: false
+  operating_result:
+    - concept_qname: ifrs-full:ProfitLossFromOperatingActivities
+      basis: ifrs
+      applies_to: [AI.PA, BNP.PA, SAN.PA]
+      notes: IFRS profit or loss from operating activities.
+      reviewed: true
+  lvmh_recurring_operating_result:
+    - concept_qname: LVM:ProfitLossFromOperatingActivitiesRecurringIncludingShareOfProfitOfEquityAccountedInvestees
+      basis: recurring
+      applies_to: [MC.PA]
+      notes: LVMH recurring operating result including the share of profit of equity-accounted investees.
+      reviewed: false
+  lvmh_operating_result_after_associates:
+    - concept_qname: LVM:ProfitLossFromOperatingActivitiesAfterShareOfProfitLossOfAssociatesAndJointVentures
+      basis: ifrs_extension
+      applies_to: [MC.PA]
+      notes: LVMH operating result after share of profit or loss of associates and joint ventures.
+      reviewed: false
+  lvmh_operating_result_associates_in_operating_activity:
+    - concept_qname: LVM:ProfitLossFromOperatingActivitiesAfterShareOfProfitLossOfAssociatesAndJointVenturesInOperatingActivity
+      basis: ifrs_extension
+      applies_to: [MC.PA]
+      notes: LVMH operating result including associates and joint ventures in operating activity.
+      reviewed: false
+  gross_operating_income:
+    - concept_qname: bnpp:GrossOperatingIncomeFromContinuingActivities
+      basis: bank_specific
+      applies_to: [BNP.PA]
+      notes: BNP Paribas gross operating income from continuing activities; not equivalent to generic IFRS operating profit.
+      reviewed: false
+  net_result:
+    - concept_qname: ifrs-full:ProfitLoss
+      basis: ifrs
+      applies_to: [AI.PA, BNP.PA, MC.PA, SAN.PA, TTE.PA]
+      notes: IFRS profit or loss for the period.
+      reviewed: true
+  group_share_net_result:
+    - concept_qname: ifrs-full:ProfitLossAttributableToOwnersOfParent
+      basis: ifrs
+      applies_to: [AI.PA, BNP.PA, MC.PA, SAN.PA, TTE.PA]
+      notes: Profit or loss attributable to owners of the parent.
+      reviewed: true
+  assets:
+    - concept_qname: ifrs-full:Assets
+      basis: ifrs
+      applies_to: [AI.PA, BNP.PA, MC.PA, SAN.PA, TTE.PA]
+      notes: IFRS total assets.
+      reviewed: true
+  equity:
+    - concept_qname: ifrs-full:Equity
+      basis: ifrs
+      applies_to: [AI.PA, BNP.PA, MC.PA, SAN.PA, TTE.PA]
+      notes: IFRS total equity; distinct from equity attributable to owners of the parent.
+      reviewed: true
+  equity_attributable_to_owners:
+    - concept_qname: ifrs-full:EquityAttributableToOwnersOfParent
+      basis: ifrs
+      applies_to: [AI.PA, BNP.PA, MC.PA, SAN.PA, TTE.PA]
+      notes: IFRS equity attributable to owners of the parent; distinct from total equity.
+      reviewed: true
+  operating_cash_flow:
+    - concept_qname: ifrs-full:CashFlowsFromUsedInOperatingActivities
+      basis: ifrs
+      applies_to: [AI.PA, BNP.PA, MC.PA, SAN.PA, TTE.PA]
+      notes: IFRS cash flows from operating activities.
+      reviewed: true
+  basic_eps:
+    - concept_qname: ifrs-full:BasicEarningsLossPerShare
+      basis: ifrs
+      applies_to: [AI.PA, BNP.PA, MC.PA, SAN.PA, TTE.PA]
+      notes: IFRS basic earnings or loss per share; the per-share unit must be preserved.
+      reviewed: true

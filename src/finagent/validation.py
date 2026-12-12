@@ -6,12 +6,14 @@ import re
 import unicodedata
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal, InvalidOperation
 from itertools import pairwise
 from typing import Literal
 
 import pandas as pd
 from pydantic import BaseModel
 
+from finagent.facts.models import has_dimensions
 from finagent.news.base import NewsEntity
 from finagent.news.storage import normalize_news_title_hash, normalize_news_url
 from finagent.universe import Stock
@@ -713,3 +715,203 @@ def normalize_company_name(name: str) -> str:
             break
         del words[-len(suffix) :]
     return "".join(words)
+
+
+def validate_financial_facts(
+    raw_facts: pd.DataFrame,
+    mapped_facts: pd.DataFrame,
+    universe: Sequence[Stock],
+) -> ValidationReport:
+    """Validate XBRL provenance, issuer identity, units, duplicates, and core sanity."""
+    required_columns = {
+        "fact_id",
+        "ticker",
+        "isin",
+        "value",
+        "unit",
+        "currency",
+        "period_end",
+        "period_type",
+        "metric",
+        "source_locator",
+        "source_sign",
+        "scale",
+        "dimensions",
+        "duplicate_status",
+    }
+    issues: list[ValidationIssue] = []
+    for label, frame in (("raw", raw_facts), ("mapped", mapped_facts)):
+        missing_columns = required_columns - set(frame.columns)
+        if missing_columns:
+            issues.append(
+                ValidationIssue(
+                    code=f"missing_{label}_fact_columns",
+                    message=(
+                        f"Missing required {label} fact columns: "
+                        f"{', '.join(sorted(missing_columns))}"
+                    ),
+                    severity="error",
+                )
+            )
+    if any(issue.code.startswith("missing_") for issue in issues):
+        return ValidationReport(issues=issues)
+
+    stocks_by_ticker = {stock.ticker: stock for stock in universe}
+    for label, frame in (("raw", raw_facts), ("mapped", mapped_facts)):
+        duplicate_ids = frame["fact_id"].duplicated(keep=False)
+        if duplicate_ids.any():
+            issues.append(
+                ValidationIssue(
+                    code=f"duplicate_{label}_fact_identity",
+                    message=f"Found {int(duplicate_ids.sum())} {label} facts with duplicate fact IDs",
+                    severity="error",
+                )
+            )
+        missing_locators = frame["source_locator"].isna() | frame["source_locator"].astype(
+            str
+        ).str.strip().eq("")
+        if missing_locators.any():
+            issues.append(
+                ValidationIssue(
+                    code=f"missing_{label}_fact_locator",
+                    message=f"Found {int(missing_locators.sum())} {label} facts without a source locator",
+                    severity="error",
+                )
+            )
+        unknown_issuers = [
+            row
+            for row in frame.itertuples(index=False)
+            if str(row.ticker) not in stocks_by_ticker
+            or stocks_by_ticker[str(row.ticker)].isin != str(row.isin)
+        ]
+        if unknown_issuers:
+            issues.append(
+                ValidationIssue(
+                    code=f"invalid_{label}_fact_issuer",
+                    message=f"Found {len(unknown_issuers)} {label} facts with unknown ticker/ISIN mappings",
+                    severity="error",
+                )
+            )
+        conflicting = frame["duplicate_status"].astype(str).eq("conflicting")
+        if conflicting.any():
+            issues.append(
+                ValidationIssue(
+                    code=f"conflicting_{label}_duplicate_facts",
+                    message=(
+                        f"Found {int(conflicting.sum())} {label} facts in conflicting "
+                        "duplicate groups; source rows were retained"
+                    ),
+                    severity="error",
+                )
+            )
+        invalid_scales = frame["scale"].map(lambda value: not _valid_fact_scale(value))
+        invalid_signs = frame["source_sign"].map(lambda value: not _valid_fact_sign(value))
+        if invalid_scales.any() or invalid_signs.any():
+            issues.append(
+                ValidationIssue(
+                    code=f"invalid_{label}_fact_scale_or_sign",
+                    message=(
+                        f"Found {int(invalid_scales.sum())} invalid scales and "
+                        f"{int(invalid_signs.sum())} invalid source signs in {label} facts"
+                    ),
+                    severity="error",
+                )
+            )
+
+    if not mapped_facts.empty:
+        revenue = mapped_facts.loc[
+            mapped_facts["metric"].astype(str).eq("revenue")
+            & mapped_facts["dimensions"].map(lambda value: not has_dimensions(value))
+        ]
+        invalid_revenue = revenue["value"].map(
+            lambda value: value is not None and not pd.isna(value) and Decimal(str(value)) <= 0
+        )
+        if invalid_revenue.any():
+            issues.append(
+                ValidationIssue(
+                    code="nonpositive_revenue_fact",
+                    message=f"Found {int(invalid_revenue.sum())} consolidated revenue facts not greater than zero",
+                    severity="error",
+                )
+            )
+
+        mixed_units = []
+        for (ticker, metric), rows in mapped_facts.groupby(["ticker", "metric"], dropna=False):
+            units = {str(unit) for unit in rows["unit"].dropna() if str(unit).strip()}
+            if len(units) > 1:
+                mixed_units.append(f"{ticker}/{metric}")
+        if mixed_units:
+            issues.append(
+                ValidationIssue(
+                    code="mixed_fact_units",
+                    message=f"Found metrics with multiple units: {', '.join(sorted(mixed_units))}",
+                    severity="warning",
+                )
+            )
+
+        issues.extend(_equity_asset_issues(mapped_facts))
+
+    return ValidationReport(issues=issues)
+
+
+def financial_fact_coverage(
+    mapped_facts: pd.DataFrame,
+    universe: Sequence[Stock],
+    metric_keys: Sequence[str],
+) -> dict[str, dict[str, int]]:
+    """Count consolidated mapped facts for every ticker and configured metric."""
+    coverage = {stock.ticker: dict.fromkeys(metric_keys, 0) for stock in universe}
+    if mapped_facts.empty or not {"ticker", "metric", "dimensions"} <= set(mapped_facts.columns):
+        return coverage
+    consolidated = mapped_facts.loc[
+        mapped_facts["dimensions"].map(lambda value: not has_dimensions(value))
+    ]
+    counts = consolidated.groupby(["ticker", "metric"]).size()
+    for (ticker, metric), count in counts.items():
+        if ticker in coverage and metric in coverage[ticker]:
+            coverage[ticker][metric] = int(count)
+    return coverage
+
+
+def _valid_fact_scale(value: object) -> bool:
+    if value is None or pd.isna(value):
+        return True
+    try:
+        scale = Decimal(str(value))
+    except InvalidOperation:
+        return False
+    return scale == scale.to_integral_value()
+
+
+def _valid_fact_sign(value: object) -> bool:
+    return value is None or pd.isna(value) or str(value) in {"-", "+"}
+
+
+def _equity_asset_issues(mapped_facts: pd.DataFrame) -> list[ValidationIssue]:
+    consolidated = mapped_facts.loc[
+        mapped_facts["dimensions"].map(lambda value: not has_dimensions(value))
+    ]
+    keyed_values: dict[tuple[str, str, str, str], dict[str, list[Decimal]]] = {}
+    for row in consolidated.itertuples(index=False):
+        if row.metric not in {"equity", "assets"} or row.value is None or pd.isna(row.value):
+            continue
+        key = (str(row.ticker), str(row.period_end), str(row.currency), str(row.period_type))
+        keyed_values.setdefault(key, {}).setdefault(str(row.metric), []).append(
+            Decimal(str(row.value))
+        )
+    inconsistent = [
+        key
+        for key, values in keyed_values.items()
+        if values.get("equity")
+        and values.get("assets")
+        and any(equity > assets for equity in values["equity"] for assets in values["assets"])
+    ]
+    if not inconsistent:
+        return []
+    return [
+        ValidationIssue(
+            code="equity_exceeds_assets",
+            message=f"Found equity greater than assets for {len(inconsistent)} ticker/period combinations",
+            severity="error",
+        )
+    ]

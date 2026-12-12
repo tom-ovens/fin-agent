@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"
+      xmlns:ix="http://www.xbrl.org/2013/inlineXBRL"
+      xmlns:ixt="http://www.xbrl.org/inlineXBRL/transformation/2020-02-12"
+      xmlns:xbrli="http://www.xbrl.org/2003/instance"
+      xmlns:xbrldi="http://xbrl.org/2006/xbrldi"
+      xmlns:link="http://www.xbrl.org/2003/linkbase"
+      xmlns:xlink="http://www.w3.org/1999/xlink"
+      xmlns:iso4217="http://www.xbrl.org/2003/iso4217"
+      xmlns:ex="https://example.test/taxonomy"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <head><title>Synthetic Inline XBRL fixture</title></head>
+  <body>
+    <ix:header>
+      <ix:references>
+        <link:schemaRef xlink:href="../tiny.xsd" xlink:type="simple"/>
+      </ix:references>
+      <ix:resources>
+        <xbrli:context id="duration">
+          <xbrli:entity><xbrli:identifier scheme="https://example.test">issuer</xbrli:identifier></xbrli:entity>
+          <xbrli:period><xbrli:startDate>2025-01-01</xbrli:startDate><xbrli:endDate>2025-12-31</xbrli:endDate></xbrli:period>
+        </xbrli:context>
+        <xbrli:context id="instant">
+          <xbrli:entity><xbrli:identifier scheme="https://example.test">issuer</xbrli:identifier></xbrli:entity>
+          <xbrli:period><xbrli:instant>2025-12-31</xbrli:instant></xbrli:period>
+        </xbrli:context>
+        <xbrli:context id="segment">
+          <xbrli:entity>
+            <xbrli:identifier scheme="https://example.test">issuer</xbrli:identifier>
+            <xbrli:segment>
+              <xbrldi:explicitMember dimension="ex:BusinessAxis">ex:RetailMember</xbrldi:explicitMember>
+            </xbrli:segment>
+          </xbrli:entity>
+          <xbrli:period><xbrli:startDate>2025-01-01</xbrli:startDate><xbrli:endDate>2025-12-31</xbrli:endDate></xbrli:period>
+        </xbrli:context>
+        <xbrli:unit id="eur"><xbrli:measure>iso4217:EUR</xbrli:measure></xbrli:unit>
+        <xbrli:unit id="eur-per-share">
+          <xbrli:divide>
+            <xbrli:unitNumerator><xbrli:measure>iso4217:EUR</xbrli:measure></xbrli:unitNumerator>
+            <xbrli:unitDenominator><xbrli:measure>xbrli:shares</xbrli:measure></xbrli:unitDenominator>
+          </xbrli:divide>
+        </xbrli:unit>
+      </ix:resources>
+    </ix:header>
+    <p>Revenue: <ix:nonFraction id="rev-a" name="ex:Revenue" contextRef="duration" unitRef="eur" format="ixt:num-comma-decimal" scale="0" decimals="-2">1.234,56</ix:nonFraction></p>
+    <p>Repeated revenue: <ix:nonFraction id="rev-b" name="ex:Revenue" contextRef="duration" unitRef="eur" format="ixt:num-comma-decimal" scale="0" decimals="-2">1.234,56</ix:nonFraction></p>
+    <p>Conflicting revenue: <ix:nonFraction id="rev-c" name="ex:Revenue" contextRef="duration" unitRef="eur" format="ixt:num-comma-decimal" scale="0" decimals="-2">1.234,57</ix:nonFraction></p>
+    <p>Scaled profit: <ix:nonFraction id="profit-scaled" name="ex:Profit" contextRef="duration" unitRef="eur" format="ixt:num-dot-decimal" scale="6" decimals="INF">1.25</ix:nonFraction></p>
+    <p>Signed profit: <ix:nonFraction id="profit-negative" name="ex:Profit" contextRef="instant" unitRef="eur" format="ixt:num-dot-decimal" sign="-" scale="0" decimals="-3">12.5</ix:nonFraction></p>
+    <p>Fixed zero: <ix:nonFraction id="profit-zero" name="ex:Profit" contextRef="instant" unitRef="eur" format="ixt:fixed-zero" scale="0" decimals="INF">-</ix:nonFraction></p>
+    <p>Nil profit: <ix:nonFraction id="profit-nil" name="ex:Profit" contextRef="instant" unitRef="eur" xsi:nil="true"/></p>
+    <p>Basic EPS: <ix:nonFraction id="eps" name="ex:BasicEarningsLossPerShare" contextRef="duration" unitRef="eur-per-share" format="ixt:num-comma-decimal" scale="0" decimals="2">2,75</ix:nonFraction></p>
+    <p>Segment revenue: <ix:nonFraction id="segment-revenue" name="ex:Revenue" contextRef="segment" unitRef="eur" format="ixt:num-dot-decimal" scale="0" decimals="0">25.0</ix:nonFraction></p>
+    <p>Instant assets: <ix:nonFraction id="assets" name="ex:Assets" contextRef="instant" unitRef="eur" format="ixt:num-dot-decimal" scale="0" decimals="0">100.0</ix:nonFraction></p>
+    <p>Repeated assets: <ix:nonFraction id="assets-duplicate" name="ex:Assets" contextRef="instant" unitRef="eur" format="ixt:num-dot-decimal" scale="0" decimals="0">100.0</ix:nonFraction></p>
+    <p>Issuer extension: <ix:nonFraction id="extension" name="ex:CustomMetric" contextRef="duration" unitRef="eur" format="ixt:num-dot-decimal" scale="0" decimals="0">7.0</ix:nonFraction></p>
+    <p>Text only: <ix:nonNumeric id="label" name="ex:Text" contextRef="duration">not numeric</ix:nonNumeric></p>
+  </body>
+</html>
