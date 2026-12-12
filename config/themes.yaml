@@ -1,0 +1,121 @@
+themes:
+  oil_energy:
+    fr:
+      - pétrole
+      - Brent
+      - WTI
+      - prix du brut
+      - énergie fossile
+      - gaz naturel
+    en:
+      - oil
+      - crude oil
+      - Brent
+      - WTI
+      - fossil energy
+      - natural gas
+  rates_central_banks:
+    fr:
+      - taux d'intérêt
+      - taux directeurs
+      - banque centrale
+      - banque centrale européenne
+      - BCE
+      - Réserve fédérale
+    en:
+      - interest rate
+      - policy rate
+      - central bank
+      - Federal Reserve
+      - Fed
+      - ECB
+      - bond yield
+  fx:
+    fr:
+      - EUR/USD
+      - taux de change
+      - marché des changes
+      - devise
+      - devises
+    en:
+      - EUR/USD
+      - exchange rate
+      - foreign exchange
+      - currency market
+      - forex
+  inflation:
+    fr:
+      - inflation
+      - indice des prix à la consommation
+      - IPC
+      - prix à la consommation
+    en:
+      - inflation
+      - consumer price index
+      - CPI
+      - consumer prices
+  geopolitics:
+    fr:
+      - géopolitique
+      - conflit
+      - guerre
+      - sanctions
+      - tensions internationales
+    en:
+      - geopolitics
+      - conflict
+      - war
+      - sanctions
+      - international tensions
+  earnings:
+    fr:
+      - résultats trimestriels
+      - chiffre d'affaires
+      - bénéfice
+      - bénéfices
+      - résultats annuels
+    en:
+      - quarterly results
+      - earnings
+      - revenue
+      - profit
+      - annual results
+  regulation:
+    fr:
+      - réglementation
+      - régulation
+      - régulateur
+      - conformité
+      - décision de l'AMF
+    en:
+      - regulation
+      - regulatory
+      - regulator
+      - compliance
+      - enforcement
+  equities_general:
+    fr:
+      - marché actions
+      - marché boursier
+      - indice boursier
+      - CAC 40
+      - actions cotées
+    en:
+      - equity market
+      - stock market
+      - stock index
+      - CAC 40
+      - listed shares
+  commodities_other:
+    fr:
+      - matières premières
+      - cours de l'or
+      - cuivre
+      - minerai de fer
+      - cours du blé
+    en:
+      - commodities
+      - gold
+      - copper
+      - iron ore
+      - wheat prices

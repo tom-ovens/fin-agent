@@ -1,7 +1,7 @@
 """Models and interfaces for financial news providers."""
 
 from datetime import UTC, date, datetime
-from typing import Protocol
+from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -16,6 +16,14 @@ class NewsEntity(BaseModel):
     sentiment_score: float | None = None
 
 
+class NewsTags(BaseModel):
+    """Local enrichment labels assigned to a news item."""
+
+    tickers: list[str] = Field(default_factory=list)
+    sectors: list[str] = Field(default_factory=list)
+    themes: list[str] = Field(default_factory=list)
+
+
 class NewsItem(BaseModel):
     """Metadata for a news article; article body text is intentionally excluded."""
 
@@ -26,10 +34,17 @@ class NewsItem(BaseModel):
     description: str | None = None
     url: str = Field(min_length=1)
     source: str = Field(min_length=1)
+    publisher: str | None = None
+    item_type: Literal["press", "regulatory"] = "press"
     language: str = Field(min_length=1)
     published_at: datetime
     fetched_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    date_estimated: bool = False
     entities: list[NewsEntity] = Field(default_factory=list)
+    tickers: list[str] = Field(default_factory=list)
+    sectors: list[str] = Field(default_factory=list)
+    themes: list[str] = Field(default_factory=list)
+    duplicate_sources: list[str] = Field(default_factory=list)
 
     @field_validator("published_at", "fetched_at")
     @classmethod
@@ -68,6 +83,7 @@ class NewsFetchResult(BaseModel):
     items: list[NewsItem]
     stopped_reason: str | None = None
     quota_remaining: int | None = None
+    skipped_feeds: list[str] = Field(default_factory=list)
 
 
 class NewsProvider(Protocol):

@@ -1,5 +1,7 @@
 """Pure data quality checks for normalized price and news data."""
 
+import json
+import math
 import re
 import unicodedata
 from collections.abc import Sequence
@@ -10,9 +12,11 @@ from typing import Literal
 import pandas as pd
 from pydantic import BaseModel
 
+from finagent.news.base import NewsEntity
 from finagent.news.storage import normalize_news_title_hash, normalize_news_url
 
 PRICE_COLUMNS = ("ticker", "date", "open", "high", "low", "close", "volume")
+FACTOR_PRICE_COLUMNS = ("factor", "date", "open", "high", "low", "close", "volume")
 NUMERIC_COLUMNS = ("open", "high", "low", "close", "volume")
 NEWS_REQUIRED_COLUMNS = ("title", "url", "published_at")
 
@@ -34,6 +38,18 @@ class ValidationReport(BaseModel):
     def is_valid(self) -> bool:
         """Whether the dataset has no error-level issues."""
         return not any(issue.severity == "error" for issue in self.issues)
+
+
+class NewsCoverageReport(BaseModel):
+    """Canonical news item counts over the trailing seven-day window."""
+
+    since: datetime
+    per_ticker: dict[str, int]
+    per_feed: dict[str, int]
+    no_ticker_count: int
+    no_ticker_share: float
+    duplicate_items: int
+    zero_feeds: list[str]
 
 
 def validate_prices(
@@ -142,6 +158,85 @@ def validate_prices(
     return ValidationReport(issues=issues)
 
 
+def validate_factor_prices(
+    prices: pd.DataFrame,
+    factor_names: Sequence[str],
+) -> ValidationReport:
+    """Check factor schema, values, uniqueness, and configured-factor coverage."""
+    issues: list[ValidationIssue] = []
+    missing_columns = set(FACTOR_PRICE_COLUMNS) - set(prices.columns)
+    if missing_columns:
+        return ValidationReport(
+            issues=[
+                ValidationIssue(
+                    code="missing_factor_columns",
+                    message=f"Missing required columns: {', '.join(sorted(missing_columns))}",
+                    severity="error",
+                )
+            ]
+        )
+    if prices.empty:
+        issues.append(
+            ValidationIssue(
+                code="empty_factor_prices",
+                message="Factor dataset contains no rows",
+                severity="error",
+            )
+        )
+        return ValidationReport(issues=issues)
+
+    duplicate_rows = prices.duplicated(subset=["factor", "date"], keep=False)
+    if duplicate_rows.any():
+        issues.append(
+            ValidationIssue(
+                code="duplicate_factor_date",
+                message=f"Found {int(duplicate_rows.sum())} rows with duplicate factor/date keys",
+                severity="error",
+            )
+        )
+    present_factors = set(prices["factor"].dropna().astype(str))
+    missing_factors = set(factor_names) - present_factors
+    if missing_factors:
+        issues.append(
+            ValidationIssue(
+                code="missing_factors",
+                message=f"No rows found for factors: {', '.join(sorted(missing_factors))}",
+                severity="error",
+            )
+        )
+
+    for column in NUMERIC_COLUMNS:
+        values = pd.to_numeric(prices[column], errors="coerce")
+        invalid_values = ~values.map(math.isfinite)
+        if invalid_values.any():
+            issues.append(
+                ValidationIssue(
+                    code="invalid_factor_values",
+                    message=f"Column '{column}' contains {int(invalid_values.sum())} missing values",
+                    severity="error",
+                )
+            )
+        if column == "volume" and values.lt(0).any():
+            issues.append(
+                ValidationIssue(
+                    code="negative_factor_volume",
+                    message=f"Column '{column}' contains negative values",
+                    severity="error",
+                )
+            )
+
+    parsed_dates = pd.to_datetime(prices["date"], errors="coerce")
+    if parsed_dates.isna().any():
+        issues.append(
+            ValidationIssue(
+                code="invalid_factor_dates",
+                message=f"Found {int(parsed_dates.isna().sum())} rows with invalid dates",
+                severity="error",
+            )
+        )
+    return ValidationReport(issues=issues)
+
+
 def validate_news(
     news: pd.DataFrame,
     now: datetime | None = None,
@@ -225,15 +320,34 @@ def validate_news(
             )
         )
 
-    title_hashes = pd.Series(
-        [
-            normalize_news_title_hash(str(title)) if pd.notna(title) else None
-            for title in news["title"]
-        ],
-        dtype="string",
-    )
-    non_empty_hashes = title_hashes.dropna()
-    duplicate_titles = int(non_empty_hashes.duplicated(keep=False).sum())
+    title_hashes = [
+        normalize_news_title_hash(str(title)) if pd.notna(title) else None
+        for title in news["title"]
+    ]
+    rows_by_title: dict[str, list[int]] = {}
+    for index, title_hash in enumerate(title_hashes):
+        if title_hash is not None and pd.notna(parsed_times.iloc[index]):
+            rows_by_title.setdefault(title_hash, []).append(index)
+
+    duplicate_title_indexes: set[int] = set()
+    for indexes in rows_by_title.values():
+        anchors: list[int] = []
+        for index in sorted(indexes, key=lambda row_index: parsed_times.iloc[row_index]):
+            published_at = parsed_times.iloc[index]
+            matching_anchor = next(
+                (
+                    anchor
+                    for anchor in anchors
+                    if published_at - parsed_times.iloc[anchor] <= pd.Timedelta(hours=48)
+                ),
+                None,
+            )
+            if matching_anchor is None:
+                anchors.append(index)
+            else:
+                duplicate_title_indexes.update({matching_anchor, index})
+
+    duplicate_titles = len(duplicate_title_indexes)
     if duplicate_titles:
         issues.append(
             ValidationIssue(
@@ -244,6 +358,136 @@ def validate_news(
         )
 
     return ValidationReport(issues=issues)
+
+
+def news_coverage_report(
+    news: pd.DataFrame,
+    universe_tickers: Sequence[str],
+    now: datetime | None = None,
+    feed_names: Sequence[str] = (),
+) -> NewsCoverageReport:
+    """Count canonical articles per ticker and feed over the last seven days."""
+    current_time = now or datetime.now(UTC)
+    if current_time.tzinfo is None or current_time.utcoffset() is None:
+        raise ValueError("now must be timezone-aware")
+    current_time = current_time.astimezone(UTC)
+    since = current_time - timedelta(days=7)
+    per_ticker = dict.fromkeys(universe_tickers, 0)
+    per_feed = dict.fromkeys(feed_names, 0)
+    no_ticker_count = 0
+    duplicate_items = 0
+    article_count = 0
+    if news.empty or "published_at" not in news.columns:
+        return NewsCoverageReport(
+            since=since,
+            per_ticker=per_ticker,
+            per_feed=per_feed,
+            no_ticker_count=no_ticker_count,
+            no_ticker_share=0.0,
+            duplicate_items=duplicate_items,
+            zero_feeds=list(per_feed),
+        )
+
+    published_times = pd.to_datetime(news["published_at"], errors="coerce", utc=True)
+    for index, published_at in enumerate(published_times):
+        if pd.isna(published_at) or published_at < pd.Timestamp(since):
+            continue
+        if published_at > pd.Timestamp(current_time):
+            continue
+        article_count += 1
+
+        if "source" in news.columns:
+            source = news.iloc[index]["source"]
+            if pd.notna(source) and str(source).strip():
+                source_names = {str(source).strip()}
+            else:
+                source_names = set()
+            if "duplicate_sources" in news.columns:
+                source_names.update(_source_names(news.iloc[index]["duplicate_sources"]))
+            for feed_name in source_names:
+                per_feed[feed_name] = per_feed.get(feed_name, 0) + 1
+        if "duplicate_sources" in news.columns and _source_names(
+            news.iloc[index]["duplicate_sources"]
+        ):
+            duplicate_items += 1
+
+        if "tickers" not in news.columns and "entities" not in news.columns:
+            no_ticker_count += 1
+            continue
+        tickers = (
+            _tag_tickers(news.iloc[index]["tickers"])
+            if "tickers" in news.columns
+            else _entity_tickers(news.iloc[index]["entities"])
+        )
+        if not tickers:
+            no_ticker_count += 1
+        for ticker in tickers:
+            if ticker in per_ticker:
+                per_ticker[ticker] += 1
+
+    return NewsCoverageReport(
+        since=since,
+        per_ticker=per_ticker,
+        per_feed=per_feed,
+        no_ticker_count=no_ticker_count,
+        no_ticker_share=no_ticker_count / article_count if article_count else 0.0,
+        duplicate_items=duplicate_items,
+        zero_feeds=[feed_name for feed_name, count in per_feed.items() if count == 0],
+    )
+
+
+def _entity_tickers(value: object) -> set[str]:
+    if value is None:
+        return set()
+    if isinstance(value, str):
+        decoded = json.loads(value)
+    elif isinstance(value, list):
+        decoded = value
+    elif pd.isna(value):
+        return set()
+    else:
+        raise TypeError("Stored news entities must be a JSON array")
+
+    if not isinstance(decoded, list):
+        raise TypeError("Stored news entities must be a JSON array")
+    entities = [NewsEntity.model_validate(entity) for entity in decoded]
+    return {entity.symbol for entity in entities}
+
+
+def _tag_tickers(value: object) -> set[str]:
+    if value is None:
+        return set()
+    if isinstance(value, str):
+        decoded = json.loads(value)
+    elif isinstance(value, list):
+        decoded = value
+    elif isinstance(value, tuple):
+        decoded = list(value)
+    elif callable(getattr(value, "tolist", None)):
+        decoded = value.tolist()
+    elif pd.isna(value):
+        return set()
+    else:
+        raise TypeError("Stored news tickers must be a list of strings")
+    if not isinstance(decoded, list) or not all(isinstance(ticker, str) for ticker in decoded):
+        raise TypeError("Stored news tickers must be a list of strings")
+    return set(decoded)
+
+
+def _source_names(value: object) -> set[str]:
+    if value is None:
+        return set()
+    if isinstance(value, str):
+        decoded = json.loads(value)
+    elif isinstance(value, list):
+        decoded = value
+    elif pd.isna(value):
+        return set()
+    else:
+        raise TypeError("Stored duplicate sources must be a JSON array")
+    if not isinstance(decoded, list) or not all(isinstance(source, str) for source in decoded):
+        raise TypeError("Stored duplicate sources must be a JSON array of strings")
+    return {source.strip() for source in decoded if source.strip()}
 
 
 def normalize_company_name(name: str) -> str:

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <item>
+      <title>Airbus updated outlook</title>
+      <link>https://news.example/airbus-updated</link>
+      <pubDate>not a date</pubDate>
+      <updated>2025-01-03T09:00:00Z</updated>
+    </item>
+    <item>
+      <title>Airbus undated update</title>
+      <link>https://news.example/airbus-undated</link>
+    </item>
+  </channel>
+</rss>

@@ -17,6 +17,7 @@ dependencies = [
     "yfinance",
     "httpx>=0.29.0",
     "pyyaml>=6.0.4",
+    "feedparser>=6.0.14",
 ]
 
 [project.scripts]
@@ -24,6 +25,7 @@ finagent = "finagent.cli:app"
 
 [dependency-groups]
 dev = [
+    "ipykernel>=7.4.0",
     "pytest",
     "ruff",
 ]

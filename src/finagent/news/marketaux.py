@@ -121,23 +121,22 @@ class MarketauxProvider(NewsProvider):
 
     def fetch_news(self, query: NewsQuery) -> NewsFetchResult:
         """Fetch and normalize news pages until complete or a request limit is reached."""
-        if not query.symbols:
-            raise ValueError("At least one Marketaux symbol is required")
-
         items: list[NewsItem] = []
         page = 1
         quota_remaining: int | None = None
         while True:
             try:
+                params: dict[str, str | int] = {
+                    "language": query.language,
+                    "published_after": query.published_after.isoformat(),
+                    "limit": query.limit,
+                    "page": page,
+                }
+                if query.symbols:
+                    params["symbols"] = ",".join(dict.fromkeys(query.symbols))
                 payload, quota_remaining = self._get_json(
                     "news/all",
-                    {
-                        "symbols": ",".join(dict.fromkeys(query.symbols)),
-                        "language": query.language,
-                        "published_after": query.published_after.isoformat(),
-                        "limit": query.limit,
-                        "page": page,
-                    },
+                    params,
                 )
             except MarketauxLimitReached as exc:
                 return NewsFetchResult(

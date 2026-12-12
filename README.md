@@ -8,40 +8,82 @@ Financial assistant agent tracking the CAC 40: ingests prices/volumes, news and 
 ```bash
 uv sync
 uv run finagent ingest-prices --start 2024-01-01
-uv run finagent resolve-symbols
+uv run finagent ingest-factors --start 2024-01-01
 uv run finagent ingest-news --since 2024-01-01
 uv run finagent ingest-news --provider all --since 2024-01-01
 uv run finagent validate
+uv run finagent detect-moves --date 2026-12-11 --z 2.0
+uv run finagent explain-candidates --date 2026-12-11 --ticker AIR.PA
 uv run pytest
 ```
 
 ## News ingestion
-`finagent ingest-news --since YYYY-MM-DD` uses the Les Echos RSS feed configured
-in `config/feeds.yaml` by default. It checks the feed host's `robots.txt`, sends
-a descriptive User-Agent, reads only RSS metadata, and does not fetch linked
-articles. `EntityTagger` assigns CAC 40 tickers by matching configured company
-names and aliases in titles and summaries; optional semicolon-separated regular
-expressions in `exclude_patterns` suppress ambiguous alias matches.
-The Les Echos site terms require prior written authorization for automated
-extraction; obtain applicable permission before using this feed in another
-environment.
+`finagent ingest-news --since YYYY-MM-DD` reads enabled feeds from
+`config/feeds.yaml`. A feed is ingested only when both `enabled` and
+`terms_checked` are true; review each site's terms yourself, then update that
+feed's `terms_checked` value. The provider checks robots rules, uses a
+descriptive User-Agent,
+conditional GET, timeouts, retries and per-host pacing, and never fetches
+linked articles. Poll intervals, HTTP validators, last-success time, and entry
+counts are stored locally in the git-ignored `data/state/rss-state.sqlite3`.
+On a feed's first successful fetch, `--since` is ignored so its current feed
+window can be backfilled; entries without a usable published/updated date use
+their fetch time and are marked `date_estimated`.
+
+Select a subset with
+`finagent ingest-news --provider rss --feeds easybourse_articles,amf_news --since YYYY-MM-DD`.
+`finagent feeds-check` checks health, response time, freshness, entry fields,
+and robots availability for configured feeds. Use `--feeds name,...`,
+`--stale-days 7`, or `--json` to narrow or format the report. Disabled feeds
+are reported without requesting their feed URL; robots-disallowed feeds are
+reported but not fetched. `google_news_company` is disabled because its host currently
+disallows the feed path in `robots.txt`; if enabled after that changes and terms
+are reviewed, requests are capped at five companies per run by default.
+`EntityTagger` assigns CAC 40 tickers by matching configured company names and
+aliases in titles and summaries; optional semicolon-separated regular
+expressions in `exclude_patterns` suppress ambiguous alias matches. Every valid
+article is retained even without a ticker match. Ticker, sector, and bilingual
+theme tags are enrichment metadata, stored as Parquet list columns. Bilingual
+theme keywords and optional exclusions are configured in `config/themes.yaml`.
+The hand-curated approximate exposure map lives in `data/universe/exposures.csv`.
 
 Use `--provider rss`, `--provider marketaux`, or `--provider all` to choose
 sources. `all` continues with RSS and warns if `MARKETAUX_API_KEY` is missing.
-Marketaux is optional: set the key in your environment and run
-`finagent resolve-symbols` to resolve conservative `.PA` mappings. Only
-equity candidates with a French country value, a matching company name, and a
-local ticker/ISIN association are accepted; uncertain candidates are recorded
-in `data/universe/symbol_review.csv`. The API response does not currently
-provide an ISIN, so candidates that cannot be matched to the local universe
-listing remain unresolved for manual review. Marketaux requests are capped
-locally at 100 per UTC day and quota/rate-limit responses stop gracefully.
+Marketaux is optional: set the key in your environment. News ingestion queries
+its global finance-news endpoint without symbol filters, so stories without a
+CAC 40 entity can be retained; company matching remains local enrichment.
+`finagent resolve-symbols` is still available for conservative `.PA` entity
+mapping, accepting only equity candidates with a French country value, a
+matching company name, and a local ticker/ISIN association. Uncertain
+candidates are recorded in `data/universe/symbol_review.csv`. Marketaux
+requests are capped locally at 100 per UTC day and quota/rate-limit responses
+stop gracefully.
 
-News metadata is idempotently stored in `data/parquet/news.parquet`, deduped by
-normalized URL and normalized title. Marketaux raw JSON responses are saved in
-`data/raw/news/`; RSS XML and linked article bodies are not stored.
-`finagent validate` checks news for duplicate normalized URLs or titles, empty
-titles, and future publication timestamps.
+News metadata is idempotently stored in `data/parquet/news.parquet`. Duplicate
+normalized URLs are merged; normalized title hashes are deduplicated across
+sources within 48 hours, retaining the earliest item and recording other feed
+names in `duplicate_sources`. Marketaux raw JSON responses are saved in
+`data/raw/news/`; RSS XML and linked article bodies are not stored. RSS records
+retain source feed, original publisher when supplied, language, and regulatory
+item type for AMF feeds. `finagent validate` checks canonical URLs, titles, and
+publication times, and reports seven-day coverage by ticker and feed, including
+untagged and duplicate-source counts.
+
+## Factors and news candidates
+The user-confirmed symbols in `data/universe/factors.csv` are ingested separately
+from stock prices into `data/parquet/factor_prices.parquet`. The current factor
+universe includes the CAC 40 index, Brent, EUR/USD, and VIX; no 10-year yield
+symbol was confirmed, so none is configured. Factor identifiers and provider
+symbols must be reviewed before adding new rows.
+
+`finagent detect-moves --date YYYY-MM-DD --z 2.0` reports close-to-close stock
+and factor changes with z-scores against the preceding 60 available daily
+changes. A score is unavailable until 60 prior changes exist; missing sessions
+are not forward-filled. `finagent explain-candidates --date YYYY-MM-DD
+--ticker AIR.PA` ranks articles from the prior observed close to the selected
+session close (17:30 Europe/Paris), by direct ticker, sector, then configured
+theme exposure. These are candidate associations only, not evidence that news
+caused a price move.
 
 ## CAC 40 universe
 The CAC 40 constituent names and ISINs in `data/universe/cac40.csv` are based on
@@ -49,8 +91,8 @@ Euronext's [CAC 40 index composition](https://live.euronext.com/en/product/indic
 as displayed on 2026-12-11. The CSV contains exactly 40 unique stocks and the
 columns `ticker`, `name`, `isin`, `sector`, and `aliases`, with optional
 `marketaux_symbol` and `exclude_patterns` columns. `ticker` uses Yahoo Finance
-symbols for price ingestion; separate multiple aliases and exclusion regexes
-with `|`.
+symbols for price ingestion; separate aliases with `|` and exclusion regexes
+with `;`.
 
 ## Status
 - [ ] Phase 1: universe + prices/volumes + data quality

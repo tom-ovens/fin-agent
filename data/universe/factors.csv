@@ -1,0 +1,7 @@
+# Confirmed by the user after read-only Yahoo Finance discovery.
+# No 10-year yield symbol was confirmed; that factor is intentionally omitted.
+factor,symbol,description,unit,move_measure
+cac40,^FCHI,CAC 40 index,index_points,percentage_return
+brent,BZ=F,Brent crude oil continuous future,USD_per_barrel,percentage_return
+eur_usd,EURUSD=X,EUR/USD exchange rate,USD_per_EUR,percentage_return
+vix,^VIX,CBOE Volatility Index,index_points,percentage_return

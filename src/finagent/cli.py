@@ -1,21 +1,34 @@
 """Command-line interface for market data ingestion and validation."""
 
+import json
 from datetime import date
 from pathlib import Path
 from typing import Annotated
 
+import pandas as pd
 import typer
 
+from finagent.exposures import load_exposures
 from finagent.market.base import MarketDataProvider
+from finagent.market.factor_storage import read_factor_prices, upsert_factor_prices
+from finagent.market.factors import load_factors
 from finagent.market.yahoo import YahooFinanceProvider
+from finagent.moves import MarketMove, compute_daily_moves
 from finagent.news.base import MarketauxEntity, NewsItem, NewsQuery
+from finagent.news.candidates import candidate_news, news_window_for_move
 from finagent.news.marketaux import (
     DEFAULT_NEWS_LIMIT,
     MarketauxLimitReached,
     MarketauxProvider,
 )
-from finagent.news.rss import RssProvider
+from finagent.news.rss import (
+    FeedCheckReport,
+    FeedIngestionStats,
+    RssProvider,
+    load_configured_feeds,
+)
 from finagent.news.storage import read_news, upsert_news
+from finagent.news.tagging import EntityTagger, enrich_news_item
 from finagent.storage import read_prices, upsert_prices
 from finagent.universe import (
     UNIVERSE_PATH,
@@ -25,10 +38,17 @@ from finagent.universe import (
     update_marketaux_symbols,
     write_symbol_review,
 )
-from finagent.validation import normalize_company_name, validate_news, validate_prices
+from finagent.validation import (
+    news_coverage_report,
+    normalize_company_name,
+    validate_factor_prices,
+    validate_news,
+    validate_prices,
+)
 
 app = typer.Typer(help="Ingest and validate CAC 40 daily market data.")
 PRICES_PATH = Path("data/parquet/prices.parquet")
+FACTOR_PRICES_PATH = Path("data/parquet/factor_prices.parquet")
 NEWS_PATH = Path("data/parquet/news.parquet")
 SYMBOL_REVIEW_PATH = Path("data/universe/symbol_review.csv")
 
@@ -54,6 +74,163 @@ def _ingest_price_data(start: date, provider: MarketDataProvider) -> None:
     typer.echo(f"Stored {row_count} unique price rows in {PRICES_PATH}.")
 
 
+@app.command("ingest-factors")
+def ingest_factors(
+    start: Annotated[date, typer.Option("--start", help="First date to download (YYYY-MM-DD).")],
+) -> None:
+    """Download confirmed market factor symbols to a separate Parquet dataset."""
+    try:
+        _ingest_factor_data(start, YahooFinanceProvider())
+    except (FileNotFoundError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+
+def _ingest_factor_data(start: date, provider: MarketDataProvider) -> None:
+    factors = load_factors()
+    symbol_to_factor = {factor.symbol: factor.factor for factor in factors}
+    downloaded = provider.fetch_prices(list(symbol_to_factor), start=start)
+    if downloaded.empty:
+        raise typer.BadParameter("Yahoo Finance returned no factor rows")
+    if "ticker" not in downloaded.columns:
+        raise ValueError("Market provider factor response is missing its ticker column")
+
+    returned_symbols = set(downloaded["ticker"].dropna().astype(str))
+    missing_symbols = set(symbol_to_factor) - returned_symbols
+    unknown_symbols = returned_symbols - set(symbol_to_factor)
+    if missing_symbols:
+        raise ValueError(f"No factor data returned for: {', '.join(sorted(missing_symbols))}")
+    if unknown_symbols:
+        raise ValueError(
+            f"Provider returned unconfigured symbols: {', '.join(sorted(unknown_symbols))}"
+        )
+
+    factor_prices = downloaded.copy()
+    factor_prices["factor"] = factor_prices["ticker"].map(symbol_to_factor)
+    factor_prices = factor_prices.drop(columns="ticker")
+    row_count = upsert_factor_prices(factor_prices, FACTOR_PRICES_PATH)
+    typer.echo(f"Stored {row_count} unique factor rows in {FACTOR_PRICES_PATH}.")
+
+
+@app.command("detect-moves")
+def detect_moves(
+    target_date: Annotated[date, typer.Option("--date", help="Session date (YYYY-MM-DD).")],
+    z: Annotated[
+        float,
+        typer.Option("--z", min=0.0, help="Highlight threshold for |z-score|."),
+    ] = 2.0,
+) -> None:
+    """Print the largest stock and confirmed-factor moves for a session."""
+    try:
+        prices = read_prices(PRICES_PATH)
+    except FileNotFoundError as exc:
+        raise typer.BadParameter(
+            f"No stored prices at {PRICES_PATH}; run ingest-prices first"
+        ) from exc
+    try:
+        factor_prices = read_factor_prices(FACTOR_PRICES_PATH)
+    except FileNotFoundError as exc:
+        raise typer.BadParameter(
+            f"No stored factors at {FACTOR_PRICES_PATH}; run ingest-factors first"
+        ) from exc
+
+    try:
+        moves = compute_daily_moves(prices, factor_prices, load_factors(), target_date)
+    except (FileNotFoundError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    if not moves:
+        raise typer.BadParameter(f"No stored market observations found for {target_date}")
+    scored = [move for move in moves if move.z_score is not None]
+    if scored:
+        qualifying = [move for move in scored if abs(move.z_score or 0) >= z]
+        ranked = sorted(
+            qualifying or scored,
+            key=lambda move: abs(move.z_score or 0),
+            reverse=True,
+        )[:10]
+        if not qualifying:
+            typer.echo(f"No moves meet |z| >= {z:g}; showing the largest observed z-scores.")
+    else:
+        ranked = sorted(moves, key=lambda move: abs(move.change), reverse=True)[:10]
+        typer.echo("No trailing z-scores available yet; ranking by absolute daily change.")
+    typer.echo(f"Top market moves for {target_date} (|z| threshold: {z:g}):")
+    for move in ranked:
+        _echo_move(move, z_threshold=z)
+
+
+@app.command("explain-candidates")
+def explain_candidates(
+    target_date: Annotated[date, typer.Option("--date", help="Session date (YYYY-MM-DD).")],
+    ticker: Annotated[str, typer.Option("--ticker", help="CAC 40 ticker, e.g. AIR.PA.")],
+) -> None:
+    """Show in-window articles that match a stock move's ticker, sector, or themes."""
+    universe = _load_universe()
+    stock = next((item for item in universe if item.ticker == ticker), None)
+    if stock is None:
+        raise typer.BadParameter(f"Unknown CAC 40 ticker: {ticker}")
+    try:
+        prices = read_prices(PRICES_PATH)
+    except FileNotFoundError as exc:
+        raise typer.BadParameter(
+            f"No stored prices at {PRICES_PATH}; run ingest-prices first"
+        ) from exc
+    try:
+        news = read_news(NEWS_PATH)
+    except FileNotFoundError as exc:
+        raise typer.BadParameter(f"No stored news at {NEWS_PATH}; run ingest-news first") from exc
+
+    moves = compute_daily_moves(
+        prices.loc[prices["ticker"].astype(str) == ticker],
+        pd.DataFrame(),
+        [],
+        target_date,
+    )
+    move = next((item for item in moves if item.asset == ticker), None)
+    if move is None:
+        raise typer.BadParameter(f"No close-to-close move found for {ticker} on {target_date}")
+    try:
+        window = news_window_for_move(prices, ticker, target_date)
+        exposures = load_exposures(stocks=universe)
+        candidates = candidate_news(
+            move,
+            window,
+            news,
+            exposures,
+            sector=stock.sector,
+            limit=10,
+        )
+    except (FileNotFoundError, TypeError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+    _echo_move(move)
+    typer.echo(
+        f"Candidate window: {window.start.isoformat()} to {window.end.isoformat()} "
+        "(previous close excluded, current close included)"
+    )
+    if not candidates:
+        typer.echo("No matching news candidates in this window.")
+        return
+    typer.echo("Top candidate articles:")
+    for index, candidate in enumerate(candidates, start=1):
+        typer.echo(f"{index}. {candidate.title}")
+        typer.echo(
+            f"   {candidate.source} | {candidate.published_at.isoformat()} | {candidate.why}"
+        )
+
+
+def _echo_move(move: MarketMove, *, z_threshold: float | None = None) -> None:
+    change_unit = "%" if move.change_unit == "percent" else "bp"
+    z_value = f"{move.z_score:+.2f}" if move.z_score is not None else "n/a"
+    marker = (
+        " [threshold]"
+        if z_threshold is not None and move.z_score is not None and abs(move.z_score) >= z_threshold
+        else ""
+    )
+    typer.echo(
+        f"  {move.asset_type} {move.asset}: close={move.close:.4f}, "
+        f"change={move.change:+.2f}{change_unit}, z={z_value}{marker}"
+    )
+
+
 @app.command("validate")
 def validate() -> None:
     """Validate stored prices and news metadata."""
@@ -71,8 +248,37 @@ def validate() -> None:
             [stock.ticker for stock in universe],
         )
     ]
+    if FACTOR_PRICES_PATH.is_file():
+        factor_prices = read_factor_prices(FACTOR_PRICES_PATH)
+        reports.append(
+            validate_factor_prices(
+                factor_prices,
+                [factor.factor for factor in load_factors()],
+            )
+        )
+    else:
+        typer.echo(f"INFO: No stored factor data at {FACTOR_PRICES_PATH}.")
     if NEWS_PATH.is_file():
-        reports.append(validate_news(read_news(NEWS_PATH)))
+        news = read_news(NEWS_PATH)
+        reports.append(validate_news(news))
+        coverage = news_coverage_report(
+            news,
+            [stock.ticker for stock in universe],
+            feed_names=[feed.name for feed in load_configured_feeds()],
+        )
+        typer.echo(f"News coverage since {coverage.since.date()} (last 7 days):")
+        typer.echo("  Per ticker:")
+        for ticker, count in coverage.per_ticker.items():
+            typer.echo(f"    {ticker}: {count}")
+        typer.echo("  Per feed:")
+        for feed_name, count in sorted(coverage.per_feed.items()):
+            flag = " ZERO" if count == 0 else ""
+            typer.echo(f"    {feed_name}: {count}{flag}")
+        typer.echo(
+            f"  Articles without ticker tags: {coverage.no_ticker_count} "
+            f"({coverage.no_ticker_share:.1%})"
+        )
+        typer.echo(f"  Items with duplicate sources: {coverage.duplicate_items}")
     else:
         typer.echo(f"INFO: No stored news at {NEWS_PATH}; news checks skipped.")
 
@@ -174,81 +380,184 @@ def ingest_news(
             help="News source: rss, marketaux, or all (default: rss).",
         ),
     ] = "rss",
+    feeds: Annotated[
+        str | None,
+        typer.Option("--feeds", help="Comma-separated RSS feed names."),
+    ] = None,
+    max_google_companies: Annotated[
+        int,
+        typer.Option(
+            "--max-google-companies",
+            min=1,
+            help="Maximum per-company Google News feeds to request in one run.",
+        ),
+    ] = 5,
 ) -> None:
     """Fetch news metadata and idempotently store it in Parquet."""
     if provider_name not in {"rss", "marketaux", "all"}:
         raise typer.BadParameter("provider must be one of: rss, marketaux, all")
+    if feeds is not None and provider_name == "marketaux":
+        raise typer.BadParameter("--feeds can only be used with rss or all")
+    selected_feeds = (
+        [feed_name.strip() for feed_name in feeds.split(",") if feed_name.strip()]
+        if feeds is not None
+        else None
+    )
+    if feeds is not None and not selected_feeds:
+        raise typer.BadParameter("--feeds must contain at least one feed name")
 
     universe = _load_universe()
     items: list[NewsItem] = []
     stopped_reason: str | None = None
     quota_remaining: int | None = None
+    rss_stats: list[FeedIngestionStats] = []
 
     if provider_name in {"rss", "all"}:
-        with RssProvider(stocks=universe) as rss_provider:
-            result = rss_provider.fetch_news(
-                NewsQuery(
-                    published_after=since,
-                    symbols=[stock.ticker for stock in universe],
-                    language="fr",
-                    limit=DEFAULT_NEWS_LIMIT,
+        try:
+            with RssProvider(
+                stocks=universe,
+                feed_names=selected_feeds,
+                max_google_companies=max_google_companies,
+            ) as rss_provider:
+                result = rss_provider.fetch_news(
+                    NewsQuery(
+                        published_after=since,
+                        symbols=[stock.ticker for stock in universe],
+                        language="fr",
+                        limit=DEFAULT_NEWS_LIMIT,
+                    )
                 )
-            )
+                rss_stats = getattr(rss_provider, "last_run_stats", [])
+        except ValueError as exc:
+            raise typer.BadParameter(str(exc)) from exc
         items.extend(result.items)
+        for skipped_feed in result.skipped_feeds:
+            typer.echo(f"WARNING: RSS feed skipped: {skipped_feed}", err=True)
 
     if provider_name in {"marketaux", "all"}:
-        symbols = [
-            stock.marketaux_symbol
-            for stock in universe
-            if stock.marketaux_symbol and stock.marketaux_symbol.endswith(".PA")
-        ]
-        unresolved = [
-            stock
-            for stock in universe
-            if not stock.marketaux_symbol or not stock.marketaux_symbol.endswith(".PA")
-        ]
-        if unresolved:
-            names = ", ".join(stock.name for stock in unresolved)
-            typer.echo(f"WARNING: Skipping companies without a Marketaux symbol: {names}", err=True)
-
-        if not symbols:
-            message = "No Marketaux symbols found; run resolve-symbols first"
-            if provider_name == "marketaux":
-                raise typer.BadParameter(message)
-            typer.echo(f"WARNING: {message}; Marketaux was skipped.", err=True)
-        else:
-            try:
-                marketaux_provider = MarketauxProvider()
-            except ValueError as exc:
-                if provider_name == "all" and "MARKETAUX_API_KEY" in str(exc):
-                    typer.echo(
-                        f"WARNING: {exc}; Marketaux was skipped.",
-                        err=True,
-                    )
-                else:
-                    raise typer.BadParameter(str(exc)) from exc
+        try:
+            marketaux_provider = MarketauxProvider()
+        except ValueError as exc:
+            if provider_name == "all" and "MARKETAUX_API_KEY" in str(exc):
+                typer.echo(
+                    f"WARNING: {exc}; Marketaux was skipped.",
+                    err=True,
+                )
             else:
-                with marketaux_provider:
-                    result = marketaux_provider.fetch_news(
-                        NewsQuery(
-                            symbols=symbols,
-                            published_after=since,
-                            language="en",
-                            limit=DEFAULT_NEWS_LIMIT,
-                        )
+                raise typer.BadParameter(str(exc)) from exc
+        else:
+            with marketaux_provider:
+                result = marketaux_provider.fetch_news(
+                    NewsQuery(
+                        symbols=[],
+                        published_after=since,
+                        language="en",
+                        limit=DEFAULT_NEWS_LIMIT,
                     )
-                items.extend(result.items)
-                stopped_reason = result.stopped_reason
-                quota_remaining = result.quota_remaining
+                )
+            items.extend(result.items)
+            stopped_reason = result.stopped_reason
+            quota_remaining = result.quota_remaining
+
+    if items:
+        tagger = EntityTagger(universe)
+        items = [enrich_news_item(item, tagger) for item in items]
 
     row_count = upsert_news(items, NEWS_PATH)
-    typer.echo(f"Stored {row_count} unique news items in {NEWS_PATH}.")
+    typer.echo(f"{NEWS_PATH} now contains {row_count} unique news items.")
+    for stats in rss_stats:
+        typer.echo(
+            f"RSS {stats.feed_name}: outcome={stats.outcome}, HTTP={stats.http_status}, "
+            f"fetched={stats.fetched_entries} entries/{stats.fetched_bytes} bytes, "
+            f"parsed={stats.parsed_entries}, estimated_dates={stats.estimated_dates}, "
+            f"dropped={stats.dropped_by_reason}, stored={stats.stored}"
+        )
+        if stats.error:
+            typer.echo(f"ERROR: {stats.feed_name}: {stats.error}", err=True)
     if stopped_reason:
         typer.echo(
             f"WARNING: News pagination stopped early: {stopped_reason}. "
             f"Remaining Marketaux quota: {quota_remaining}.",
             err=True,
         )
+
+
+@app.command("feeds-check")
+def feeds_check(
+    feeds: Annotated[
+        str | None,
+        typer.Option("--feeds", help="Comma-separated RSS feed names to check."),
+    ] = None,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Print health reports as JSON."),
+    ] = False,
+    stale_days: Annotated[
+        int,
+        typer.Option("--stale-days", min=0, help="Flag feeds older than this many days."),
+    ] = 7,
+) -> None:
+    """Check health and freshness for configured RSS feeds."""
+    universe = _load_universe()
+    selected_feeds = (
+        [feed_name.strip() for feed_name in feeds.split(",") if feed_name.strip()]
+        if feeds is not None
+        else None
+    )
+    if feeds is not None and not selected_feeds:
+        raise typer.BadParameter("--feeds must contain at least one feed name")
+    try:
+        with RssProvider(stocks=universe, feed_names=selected_feeds) as provider:
+            reports = provider.check_feeds(stale_after_days=stale_days)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    if json_output:
+        typer.echo(
+            json.dumps(
+                [report.model_dump(mode="json") for report in reports],
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+    else:
+        for report in reports:
+            _echo_feed_check(report)
+    if any(report.enabled and (report.status != "OK" or report.stale) for report in reports):
+        raise typer.Exit(code=1)
+
+
+def _echo_feed_check(report: FeedCheckReport) -> None:
+    feed_status = f"HTTP {report.http_status}" if report.http_status is not None else "not fetched"
+    typer.echo(
+        f"{report.feed_name}: status={report.status}; feed {feed_status}; "
+        f"response={report.response_time_ms:.0f}ms; entries={report.entry_count}"
+        if report.response_time_ms is not None
+        else f"{report.feed_name}: status={report.status}; feed {feed_status}; "
+        f"entries={report.entry_count}"
+    )
+    typer.echo(f"  Final URL: {report.final_url or report.url}")
+    typer.echo(f"  Content-Type: {report.content_type or 'unknown'}")
+    typer.echo(
+        f"  Robots: HTTP {report.robots_status}, {'allowed' if report.robots_allowed else 'disallowed'}"
+    )
+    if report.newest_published_at is not None:
+        age_days = (report.newest_age_seconds or 0) / 86400
+        stale = " STALE" if report.stale else ""
+        typer.echo(
+            f"  Published range: {report.oldest_published_at.isoformat()} - "
+            f"{report.newest_published_at.isoformat()} (newest {age_days:.1f} days old){stale}"
+        )
+    else:
+        typer.echo("  Published range: unavailable")
+    if report.robots_restriction:
+        typer.echo(f"  Robots restriction: {report.robots_restriction}")
+    if report.fields_present:
+        fields = ", ".join(f"{field}={count}" for field, count in report.fields_present.items())
+        typer.echo(f"  Fields present: {fields}")
+    for title in report.sample_titles:
+        typer.echo(f"  Sample: {title}")
+    if report.error:
+        typer.echo(f"  ERROR: {report.error}")
 
 
 def _load_universe() -> list[Stock]:

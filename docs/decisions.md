@@ -66,3 +66,84 @@
   Metadata-only storage supports provenance and citation without retaining
   full article text. Finnhub company-news is North America only and cannot
   cover the CAC 40 by itself.
+
+## 007 - Multi-source RSS collection and attribution
+- Context: Marketaux's request quota is limited, and no single approved RSS feed
+  provides complete coverage of CAC 40 companies and regulatory updates.
+- Decision: support configured general, regulatory, and per-company RSS feeds
+  behind one provider. Check robots rules, honor per-feed polling intervals,
+  use conditional requests and per-host pacing, and require `terms_checked` to
+  be enabled before ingestion. Keep publisher attribution supplied by the feed
+  and record other feed names when near-time duplicates are merged.
+- Alternatives: depend on one publisher, scrape linked articles, or discard
+  duplicate source provenance.
+- Trade-offs: Google News is configured only as a capped secondary source
+  because it aggregates publishers and robots rules currently disallow its
+  feed path. Aggregator attribution helps distinguish upstream publishers, but
+  feeds contain titles and summaries only; coverage may be delayed or partial.
+  RSS metadata is not a substitute for complete article text or a complete
+  record of company news.
+
+## 008 - RSS feed health, first-fetch backfill, and date fallback
+- Context: an ingestion result with no new articles was indistinguishable from
+  an empty feed, a parser/media-type problem, or entries filtered by dates,
+  tagging, or deduplication.
+- Decision: report health-check status, response details, freshness, and robots
+  results for configured feeds. Treat an empty first response and every parser
+  `bozo` condition as explicit errors. On a feed's first successful fetch,
+  ignore `--since` so the feed's available window can be ingested; for later
+  requests keep applying the requested date. Parse `published` before `updated`
+  and, when neither yields a valid timestamp, use `fetched_at` and persist
+  `date_estimated=true`. Store per-feed validators and successful-fetch
+  metadata under the git-ignored `data/state/` directory.
+- Alternatives: silently interpret zero entries as no updates, filter all
+  first responses by `--since`, or drop undated items.
+- Trade-offs: first-fetch ingestion may include older entries than requested,
+  and estimated timestamps are not publication dates. Explicit status/counts
+  and the `date_estimated` marker make those limitations visible and auditable.
+
+## 009 - Store news independently of ticker matches
+- Context: daily recaps need macroeconomic and market-wide context even when an
+  article does not mention a CAC 40 company by name.
+- Decision: retain all valid feed articles and treat entity matches as optional
+  enrichment. Untagged coverage is an informational metric, not a validation
+  failure. Store ticker, sector, and bilingual theme tags as list columns and
+  use a hand-curated, validated exposure map as an explicit bridge between
+  themes and companies. Query Marketaux without symbol filters so its global
+  finance-news endpoint can include articles that have no CAC 40 entity.
+- Alternatives: filter ingestion to articles matching a CAC 40 ticker, or retain
+  only articles with a company entity.
+- Trade-offs: the corpus includes unrelated market news, so retrieval must use
+  structured tags and exposure metadata to prioritize relevant candidates.
+  Exposure mappings are approximate hypotheses, not measured sensitivities;
+  temporal coincidence between news and a move does not establish causation.
+
+## 010 - Confirm factor symbols before ingestion
+- Context: factor symbol conventions vary by provider, and an unverified symbol
+  can represent a different market or a non-price instrument.
+- Decision: use only the symbols the user confirmed after read-only Yahoo Finance
+  discovery, store factor observations in a separate Parquet dataset, and omit
+  the unconfirmed 10-year yield proxy. Use percentage returns for the confirmed
+  index, commodity, FX, and volatility series; yield changes would use basis
+  points if a yield series is later approved.
+- Alternatives: infer symbols from stock tickers, select the first search
+  result, or substitute a U.S. yield for a French yield without approval.
+- Trade-offs: the factor set remains incomplete until a 10-year yield source is
+  approved. Continuous futures can have roll effects, and provider values may
+  be incomplete or revised.
+
+## 011 - Trailing move scores and candidate-news windows
+- Context: daily price changes need a comparable baseline, while a news match
+  should explain why an item was surfaced without implying causality.
+- Decision: calculate close-to-close changes from the previous observed session
+  and compare each change with the mean and sample volatility of the preceding
+  60 available changes, excluding the current observation. Do not forward-fill
+  missing dates; leave z-scores unavailable until 60 prior changes exist.
+  Retrieve candidate articles strictly after the previous observed close and
+  through the current close at 17:30 Europe/Paris, ranking ticker matches ahead
+  of sector matches and exposure-linked themes.
+- Alternatives: use calendar-day windows, include the current move in its own
+  baseline, or treat a same-day article as causal evidence.
+- Trade-offs: data gaps can make an observed change span multiple sessions, and
+  exposure relationships are approximate. Candidate relevance is a retrieval
+  heuristic only, not a causal explanation.

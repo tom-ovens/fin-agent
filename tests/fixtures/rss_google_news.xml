@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <item>
+      <title>Airbus annonce une nouvelle commande</title>
+      <link>https://news.google.com/rss/articles/example-id?oc=5</link>
+      <guid>google-airbus-1</guid>
+      <source url="https://publisher.example/">Reuters</source>
+      <description>Airbus détaille son carnet de commandes.</description>
+      <pubDate>Fri, 03 Jan 2025 09:00:00 GMT</pubDate>
+    </item>
+  </channel>
+</rss>

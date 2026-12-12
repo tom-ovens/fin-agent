@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <item>
+      <title>Airbus old article</title>
+      <link>https://news.example/old-airbus</link>
+      <pubDate>Thu, 02 Jan 2025 09:00:00 GMT</pubDate>
+    </item>
+    <item>
+      <title>Airbus order update</title>
+      <link>https://news.example/same-airbus</link>
+      <pubDate>Fri, 03 Jan 2025 09:00:00 GMT</pubDate>
+    </item>
+    <item>
+      <title>Airbus order amended</title>
+      <link>https://news.example/same-airbus</link>
+      <pubDate>Fri, 03 Jan 2025 09:30:00 GMT</pubDate>
+    </item>
+    <item>
+      <title>Airbus announces an order!</title>
+      <link>https://news.example/airbus-order-one</link>
+      <pubDate>Fri, 03 Jan 2025 10:00:00 GMT</pubDate>
+    </item>
+    <item>
+      <title>Airbus announces an order</title>
+      <link>https://news.example/airbus-order-two</link>
+      <pubDate>Fri, 03 Jan 2025 11:00:00 GMT</pubDate>
+    </item>
+    <item>
+      <title>Market closes higher</title>
+      <link>https://news.example/market-close</link>
+      <pubDate>Fri, 03 Jan 2025 12:00:00 GMT</pubDate>
+    </item>
+    <item>
+      <link>https://news.example/missing-title</link>
+      <pubDate>Fri, 03 Jan 2025 13:00:00 GMT</pubDate>
+    </item>
+  </channel>
+</rss>

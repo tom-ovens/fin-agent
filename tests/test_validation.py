@@ -2,7 +2,7 @@ from datetime import date
 
 import pandas as pd
 
-from finagent.validation import validate_prices
+from finagent.validation import validate_factor_prices, validate_prices
 
 
 def make_prices(dates, ticker="TICKER.PA"):
@@ -46,3 +46,25 @@ def test_validation_warns_when_gap_exceeds_five_business_days():
 
     assert report.is_valid
     assert any(issue.code == "large_business_day_gap" for issue in report.issues)
+
+
+def test_factor_validation_detects_missing_factor_and_duplicate_keys():
+    factors = pd.DataFrame(
+        {
+            "factor": ["cac40", "cac40"],
+            "date": [date(2024, 1, 2), date(2024, 1, 2)],
+            "open": [100.0, 100.0],
+            "high": [102.0, 102.0],
+            "low": [99.0, 99.0],
+            "close": [101.0, 101.0],
+            "volume": [0, 0],
+        }
+    )
+
+    report = validate_factor_prices(factors, ["cac40", "vix"])
+
+    assert not report.is_valid
+    assert {issue.code for issue in report.issues} == {
+        "duplicate_factor_date",
+        "missing_factors",
+    }

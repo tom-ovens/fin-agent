@@ -1,4 +1,57 @@
 feeds:
-  - name: Les Echos Finance & Marches
+  - name: les_echos_finance_marches
     url: https://services.lesechos.fr/rss/les-echos-finance-marches.xml
     language: fr
+    kind: general
+    enabled: true
+    poll_interval_minutes: 60
+    terms_checked: true
+  - name: easybourse_news_fr
+    url: https://www.easybourse.com/feeds/news/fr/
+    language: fr
+    kind: general
+    enabled: false
+    poll_interval_minutes: 60
+    terms_checked: false
+  - name: easybourse_news_en
+    url: https://www.easybourse.com/feeds/news/en/
+    language: en
+    kind: general
+    enabled: false
+    poll_interval_minutes: 60
+    terms_checked: false
+  - name: easybourse_articles
+    url: https://www.easybourse.com/feeds/media/
+    language: fr
+    kind: general
+    enabled: true
+    poll_interval_minutes: 60
+    terms_checked: true
+  - name: abcbourse_news
+    url: https://www.abcbourse.com/rss/displaynewsrss
+    language: fr
+    kind: general
+    enabled: false
+    poll_interval_minutes: 60
+    terms_checked: false
+  - name: amf_news
+    url: https://www.amf-france.org/fr/flux-rss/display/31
+    language: fr
+    kind: regulatory
+    enabled: true
+    poll_interval_minutes: 120
+    terms_checked: true
+  - name: amf_feed_21
+    url: https://www.amf-france.org/fr/flux-rss/display/21
+    language: fr
+    kind: regulatory
+    enabled: true
+    poll_interval_minutes: 120
+    terms_checked: true
+  - name: google_news_company
+    url: "https://news.google.com/rss/search?q={query}&hl=fr&gl=FR&ceid=FR:fr"
+    language: fr
+    kind: per_company
+    enabled: false
+    poll_interval_minutes: 1440
+    terms_checked: false

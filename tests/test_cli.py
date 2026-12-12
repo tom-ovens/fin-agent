@@ -6,6 +6,7 @@ from typer.testing import CliRunner
 
 from finagent import cli
 from finagent.news.base import MarketauxEntity
+from finagent.news.rss import FeedCheckReport
 from finagent.validation import ValidationReport
 
 runner = CliRunner()
@@ -39,6 +40,126 @@ def test_ingest_prices_command_uses_provider_and_stores_rows(monkeypatch):
     assert provider_calls == [(["ONE.PA", "TWO.PA"], date(2024, 1, 1))]
     assert stored[0][0] is prices
     assert "Stored 1 unique price rows" in result.output
+
+
+def test_ingest_factors_uses_confirmed_symbols_and_separate_storage(monkeypatch, tmp_path):
+    calls = []
+    stored = []
+    factor = SimpleNamespace(factor="cac40", symbol="^FCHI")
+    provider_data = pd.DataFrame(
+        {
+            "ticker": ["^FCHI"],
+            "date": [date(2025, 1, 2)],
+            "open": [100.0],
+            "high": [102.0],
+            "low": [99.0],
+            "close": [101.0],
+            "volume": [0],
+        }
+    )
+
+    class FakeProvider:
+        def fetch_prices(self, tickers, start):
+            calls.append((tickers, start))
+            return provider_data
+
+    monkeypatch.setattr(cli, "load_factors", lambda: [factor])
+    monkeypatch.setattr(cli, "YahooFinanceProvider", FakeProvider)
+    monkeypatch.setattr(cli, "FACTOR_PRICES_PATH", tmp_path / "factors.parquet")
+    monkeypatch.setattr(
+        cli,
+        "upsert_factor_prices",
+        lambda frame, path: stored.append((frame, path)) or 1,
+    )
+
+    result = runner.invoke(cli.app, ["ingest-factors", "--start", "2025-01-01"])
+
+    assert result.exit_code == 0
+    assert calls == [(["^FCHI"], date(2025, 1, 1))]
+    assert stored[0][0]["factor"].tolist() == ["cac40"]
+    assert "ticker" not in stored[0][0].columns
+    assert stored[0][1] == tmp_path / "factors.parquet"
+    assert "Stored 1 unique factor rows" in result.output
+
+
+def test_detect_moves_command_prints_stock_and_factor_moves(monkeypatch):
+    prices = pd.DataFrame(
+        {
+            "ticker": ["AIR.PA", "AIR.PA"],
+            "date": [date(2025, 1, 2), date(2025, 1, 3)],
+            "close": [100.0, 105.0],
+        }
+    )
+    factors = pd.DataFrame(
+        {
+            "factor": ["vix", "vix"],
+            "date": [date(2025, 1, 2), date(2025, 1, 3)],
+            "close": [20.0, 22.0],
+        }
+    )
+    monkeypatch.setattr(cli, "read_prices", lambda path: prices)
+    monkeypatch.setattr(cli, "read_factor_prices", lambda path: factors)
+    monkeypatch.setattr(
+        cli,
+        "load_factors",
+        lambda: [
+            SimpleNamespace(
+                factor="vix",
+                move_measure="percentage_return",
+            )
+        ],
+    )
+
+    result = runner.invoke(
+        cli.app,
+        ["detect-moves", "--date", "2025-01-03", "--z", "2.0"],
+    )
+
+    assert result.exit_code == 0
+    assert "stock AIR.PA" in result.output
+    assert "factor vix" in result.output
+    assert "No trailing z-scores available yet" in result.output
+
+
+def test_explain_candidates_command_shows_move_and_match_reason(monkeypatch):
+    prices = pd.DataFrame(
+        {
+            "ticker": ["TTE.PA", "TTE.PA"],
+            "date": [date(2025, 1, 2), date(2025, 1, 3)],
+            "close": [50.0, 51.0],
+        }
+    )
+    news = pd.DataFrame(
+        [
+            {
+                "title": "TotalEnergies market update",
+                "url": "https://example.com/article",
+                "source": "feed",
+                "published_at": "2025-01-03T10:00:00Z",
+                "tickers": ["TTE.PA"],
+                "sectors": ["Energy"],
+                "themes": [],
+            }
+        ]
+    )
+    monkeypatch.setattr(
+        cli,
+        "load_universe",
+        lambda: [SimpleNamespace(ticker="TTE.PA", sector="Energy")],
+    )
+    monkeypatch.setattr(cli, "read_prices", lambda path: prices)
+    monkeypatch.setattr(cli, "read_news", lambda path: news)
+    monkeypatch.setattr(cli, "load_exposures", lambda **kwargs: [])
+
+    result = runner.invoke(
+        cli.app,
+        ["explain-candidates", "--date", "2025-01-03", "--ticker", "TTE.PA"],
+    )
+
+    assert result.exit_code == 0
+    assert "stock TTE.PA" in result.output
+    assert "TotalEnergies market update" in result.output
+    assert "direct ticker match: TTE.PA" in result.output
 
 
 def test_validate_command_reports_invalid_dataset(monkeypatch):
@@ -275,7 +396,7 @@ def test_match_marketaux_symbol_does_not_match_company_name_inside_product_name(
     assert cli._match_marketaux_symbol(stock, candidates) is None
 
 
-def test_ingest_news_uses_resolved_marketaux_symbols(monkeypatch, tmp_path):
+def test_ingest_news_marketaux_does_not_filter_by_resolved_symbols(monkeypatch, tmp_path):
     calls = []
     stored = []
 
@@ -321,20 +442,20 @@ def test_ingest_news_uses_resolved_marketaux_symbols(monkeypatch, tmp_path):
 
     assert result.exit_code == 0
     assert len(calls) == 1
-    assert calls[0].symbols == ["EXACT.ONE.PA", "EXACT.TWO.PA"]
+    assert calls[0].symbols == []
     assert calls[0].published_after == date(2025, 1, 1)
     assert calls[0].language == "en"
     assert calls[0].limit == 25
     assert stored == [([], tmp_path / "news.parquet")]
-    assert "Stored 2 unique news items" in result.output
+    assert "news.parquet now contains 2 unique news items" in result.output
 
 
 def test_ingest_news_defaults_to_rss(monkeypatch, tmp_path):
     calls = []
 
     class FakeProvider:
-        def __init__(self, stocks):
-            calls.append(stocks)
+        def __init__(self, stocks, **kwargs):
+            calls.append((stocks, kwargs))
 
         def __enter__(self):
             return self
@@ -344,7 +465,12 @@ def test_ingest_news_defaults_to_rss(monkeypatch, tmp_path):
 
         def fetch_news(self, query):
             calls.append(query)
-            return SimpleNamespace(items=[], stopped_reason=None, quota_remaining=None)
+            return SimpleNamespace(
+                items=[],
+                stopped_reason=None,
+                quota_remaining=None,
+                skipped_feeds=[],
+            )
 
     monkeypatch.setattr(
         cli,
@@ -358,14 +484,164 @@ def test_ingest_news_defaults_to_rss(monkeypatch, tmp_path):
     result = runner.invoke(cli.app, ["ingest-news", "--since", "2025-01-01"])
 
     assert result.exit_code == 0
+    assert calls[0][0][0].ticker == "ONE.PA"
+    assert calls[0][1]["feed_names"] is None
     assert calls[1].symbols == ["ONE.PA"]
     assert calls[1].published_after == date(2025, 1, 1)
-    assert "Stored 0 unique news items" in result.output
+    assert "news.parquet now contains 0 unique news items" in result.output
+
+
+def test_ingest_news_selects_named_rss_feeds(monkeypatch, tmp_path):
+    provider_args = []
+
+    class FakeProvider:
+        def __init__(self, stocks, **kwargs):
+            provider_args.append((stocks, kwargs))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def fetch_news(self, query):
+            return SimpleNamespace(
+                items=[],
+                stopped_reason=None,
+                quota_remaining=None,
+                skipped_feeds=[],
+            )
+
+    monkeypatch.setattr(cli, "load_universe", lambda: [SimpleNamespace(ticker="ONE.PA")])
+    monkeypatch.setattr(cli, "RssProvider", FakeProvider)
+    monkeypatch.setattr(cli, "NEWS_PATH", tmp_path / "news.parquet")
+    monkeypatch.setattr(cli, "upsert_news", lambda items, path: 0)
+
+    result = runner.invoke(
+        cli.app,
+        [
+            "ingest-news",
+            "--since",
+            "2025-01-01",
+            "--feeds",
+            "amf_news,easybourse_articles",
+            "--max-google-companies",
+            "3",
+        ],
+    )
+
+    assert result.exit_code == 0
+    assert provider_args[0][1]["feed_names"] == ["amf_news", "easybourse_articles"]
+    assert provider_args[0][1]["max_google_companies"] == 3
+
+
+def test_feeds_check_prints_verification_fields_and_samples(monkeypatch):
+    class FakeProvider:
+        def __init__(self, stocks, **kwargs):
+            self.kwargs = kwargs
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def check_feeds(self, stale_after_days=7):
+            return [
+                FeedCheckReport(
+                    feed_name="amf_news",
+                    url="https://amf.example/rss",
+                    robots_status=200,
+                    robots_allowed=True,
+                    http_status=200,
+                    entry_count=1,
+                    fields_present={"title": 1, "link": 1, "source": 0},
+                    sample_titles=["AMF publie un guide"],
+                )
+            ]
+
+    monkeypatch.setattr(cli, "load_universe", lambda: [SimpleNamespace(ticker="ONE.PA")])
+    monkeypatch.setattr(cli, "RssProvider", FakeProvider)
+
+    result = runner.invoke(cli.app, ["feeds-check"])
+
+    assert result.exit_code == 0
+    assert "Robots: HTTP 200, allowed" in result.output
+    assert "title=1, link=1, source=0" in result.output
+    assert "AMF publie un guide" in result.output
+
+
+def test_feeds_check_supports_json_and_fails_for_unhealthy_enabled_feeds(monkeypatch):
+    observed_thresholds = []
+
+    class FakeProvider:
+        def __init__(self, stocks, **kwargs):
+            self.kwargs = kwargs
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def check_feeds(self, stale_after_days=7):
+            observed_thresholds.append(stale_after_days)
+            return [
+                FeedCheckReport(
+                    feed_name="amf_news",
+                    url="https://amf.example/rss",
+                    status="EMPTY",
+                    enabled=True,
+                )
+            ]
+
+    monkeypatch.setattr(cli, "load_universe", lambda: [SimpleNamespace(ticker="ONE.PA")])
+    monkeypatch.setattr(cli, "RssProvider", FakeProvider)
+
+    result = runner.invoke(
+        cli.app,
+        ["feeds-check", "--feeds", "amf_news", "--stale-days", "3", "--json"],
+    )
+
+    assert result.exit_code == 1
+    assert '"status": "EMPTY"' in result.output
+    assert observed_thresholds == [3]
+
+
+def test_feeds_check_ignores_disabled_feeds_for_exit_code(monkeypatch):
+    class FakeProvider:
+        def __init__(self, stocks, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def check_feeds(self, stale_after_days=7):
+            return [
+                FeedCheckReport(
+                    feed_name="google_news_company",
+                    url="https://news.google.com/rss",
+                    enabled=False,
+                    status="DISABLED",
+                )
+            ]
+
+    monkeypatch.setattr(cli, "load_universe", lambda: [SimpleNamespace(ticker="ONE.PA")])
+    monkeypatch.setattr(cli, "RssProvider", FakeProvider)
+
+    result = runner.invoke(cli.app, ["feeds-check"])
+
+    assert result.exit_code == 0
+    assert '"status":' not in result.output
+    assert "status=DISABLED" in result.output
 
 
 def test_ingest_news_all_skips_marketaux_without_key(monkeypatch, tmp_path):
     class FakeRssProvider:
-        def __init__(self, stocks):
+        def __init__(self, stocks, **kwargs):
             pass
 
         def __enter__(self):
@@ -375,7 +651,12 @@ def test_ingest_news_all_skips_marketaux_without_key(monkeypatch, tmp_path):
             pass
 
         def fetch_news(self, query):
-            return SimpleNamespace(items=[], stopped_reason=None, quota_remaining=None)
+            return SimpleNamespace(
+                items=[],
+                stopped_reason=None,
+                quota_remaining=None,
+                skipped_feeds=[],
+            )
 
     class MissingKeyProvider:
         def __init__(self):

@@ -1,0 +1,7 @@
+# Hand-curated approximate exposures, not measured sensitivities.
+# Direction is a qualitative hypothesis; news co-occurrence does not imply causation.
+theme,ticker_or_sector,direction,note
+oil_energy,Energy,mixed,"Energy producers may respond to oil prices, but downstream exposure varies."
+rates_central_banks,BNP.PA,mixed,"Large-bank earnings can be sensitive to rates; the effect depends on the curve and cycle."
+rates_central_banks,ACA.PA,mixed,"Large-bank earnings can be sensitive to rates; the effect depends on the curve and cycle."
+rates_central_banks,GLE.PA,mixed,"Large-bank earnings can be sensitive to rates; the effect depends on the curve and cycle."
