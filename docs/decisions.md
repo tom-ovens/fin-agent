@@ -238,5 +238,46 @@
   types; preserve the original attachments in raw storage.
 - Alternatives: classify from the AMF subtype alone, or retain notices as
   financial reports.
-- Trade-offs: fewer but more relevant normalized filings; metadata for these
-  notices is not included in the supported v1 Parquet corpus.
+- Trade-offs: supported filing counts are narrower, but do not imply that
+  administrative notices are financial statements. Fewer filings are
+  normalized, but administrative notices are not included in the supported v1
+  Parquet corpus.
+
+## 019 - Deterministic financial facts with offline Arelle
+- Context: phase 3b-1 needs reproducible numeric facts from local ESEF packages
+  while preserving exact XBRL provenance and avoiding network access in
+  extraction and tests.
+- Decision: pin `arelle-release==2.48.1` behind the `XbrlFactExtractor`
+  protocol. Parse packages with Arelle in strict offline mode using the
+  git-ignored `data/raw/taxonomies/arelle/` cache; fail explicitly when a
+  taxonomy resource is missing. Store all numeric source facts in
+  `xbrl_facts_raw.parquet` and exact-QName registry matches in
+  `financial_facts.parquet`. Preserve `Decimal` values, source transforms,
+  complete dimensions, and filing/fact locators. Store dimensional facts but
+  exclude them from default queries. Keep issuer-extension and adjusted
+  mappings distinct and flagged `reviewed: false`; leave TotalEnergies
+  operating result unmapped.
+- Alternatives: implement Inline XBRL parsing and taxonomy handling locally,
+  or allow extraction to fetch taxonomy resources on demand.
+- Trade-offs: Arelle adds a sizeable dependency and the offline taxonomy cache
+  requires maintenance, but transformations and XBRL semantics are not
+  reimplemented and runs remain deterministic. Facts are limited to concepts
+  present in local packages and reviewed registry mappings; press-release
+  quarter/half-year figures and guidance remain outside this phase.
+
+## 020 - Separate financial metric concepts and prevent implicit collisions
+- Context: Sanofi's sale-of-goods revenue and other revenue were both mapped
+  to `revenue`, while several issuer-specific measures must remain distinct
+  from generic IFRS metrics.
+- Decision: give Sanofi's concepts separate `net_sales` and `other_revenue`
+  keys, without computing a total when `ifrs-full:Revenue` is absent. Require
+  a unique concept per ticker/metric mapping unless an explicit
+  `allow_multiple_concepts` exception is configured. Carry registry notes into
+  `facts-show`, including TotalEnergies' excise-tax distinction. Use
+  `ifrs_extension` for the two LVMH operating-result concepts that are company
+  extensions, and keep them `reviewed: false`.
+- Alternatives: aggregate Sanofi concepts under one key, or retain an
+  ambiguous shared key and document the distinction only in prose.
+- Trade-offs: queries use more precise metric keys and cannot silently
+  conflate measures; intentional multi-concept metrics require a visible
+  exception and explicit downstream interpretation.

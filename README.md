@@ -94,6 +94,32 @@ columns `ticker`, `name`, `isin`, `sector`, and `aliases`, with optional
 symbols for price ingestion; separate aliases with `|` and exclusion regexes
 with `;`.
 
+## Structured financial facts (phase 3b-1)
+`finagent extract-facts --ticker MC.PA` extracts numeric Inline XBRL facts from
+the issuer's filing packages already present under `data/raw/filings/`. It uses
+the pinned Arelle 2.48.1 parser in offline mode; taxonomy resources are cached
+under the git-ignored `data/raw/taxonomies/arelle/` directory. Missing taxonomy
+resources stop extraction with an error instead of triggering a network request.
+Raw facts, including unmapped concepts and dimensions, are stored in
+`data/parquet/xbrl_facts_raw.parquet`; exact QName matches from
+`config/metrics.yaml` are stored separately in
+`data/parquet/financial_facts.parquet`.
+
+Use `finagent facts-show --ticker MC.PA --metric revenue` to inspect the latest
+mapped period by default, or pass `--period 2025` to select an earlier year.
+Output includes unit, period, mapping-review status, registry notes, and source
+locator. Dimensional facts are retained but excluded from queries by default;
+pass `--include-dimensions` to show them. Issuer-specific or adjusted mappings
+remain separate from generic IFRS metrics and are flagged for review. A sample
+of parsed 2025 annual-report facts is in
+[`docs/facts_review_sample.md`](docs/facts_review_sample.md); values there are
+not manually verified.
+
+This phase covers deterministic numeric facts in local XBRL packages only. It
+does not extract figures from PDF press releases, handle half-year or quarterly
+press-release figures, or extract qualitative guidance; those remain out of
+scope for this implementation.
+
 ## Status
 - [ ] Phase 1: universe + prices/volumes + data quality
 - [x] Phase 2: Marketaux + RSS news connectors and entity tagging
