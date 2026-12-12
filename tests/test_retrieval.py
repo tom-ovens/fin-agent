@@ -1,0 +1,172 @@
+from datetime import UTC, date, datetime
+
+import pandas as pd
+
+from finagent.retrieval.chunker import (
+    chunk_text,
+    is_boilerplate_candidate,
+    is_low_text,
+)
+from finagent.retrieval.embeddings import EmbeddingCache, embed_uncached
+from finagent.retrieval.models import ChunkSource, RetrievalChunk
+from finagent.retrieval.search import (
+    parse_as_of,
+    prefilter_chunks,
+    reciprocal_rank_fusion,
+)
+from finagent.retrieval.storage import (
+    read_chunk_sources,
+    read_retrieval_chunks,
+    upsert_chunk_sources,
+    upsert_retrieval_chunks,
+)
+
+
+def test_chunker_boundaries_overlap_and_quality_flags():
+    text = "Heading\n\n" + ("a" * 900) + "\n\n" + ("b" * 900) + "\n\nRisk factors are disclosed."
+    chunks = chunk_text(text, target_characters=100, overlap_characters=20)
+
+    assert len(chunks) > 1
+    assert all(0 < len(chunk) <= 100 for chunk in chunks)
+    assert is_low_text("  x")
+    assert is_boilerplate_candidate("Forward-looking statements are uncertain")
+
+
+def test_retrieval_upsert_is_idempotent_and_removes_stale_alias(tmp_path):
+    chunk_path = tmp_path / "retrieval_chunks.parquet"
+    source_path = tmp_path / "chunk_sources.parquet"
+    chunk = RetrievalChunk(
+        chunk_id="chunk:1",
+        parent_chunk_ids=["AMF:1#p1#c0"],
+        source_type="filing",
+        ticker="AI.PA",
+        isin="FR0000120073",
+        doc_type="results_release",
+        published_at=datetime(2026, 1, 1, tzinfo=UTC),
+        reporting_period="FY2025",
+        language="fr",
+        page_number=1,
+        source_url="https://example.test/report.pdf",
+        source_locator="AMF:1#p1",
+        chunk_content_hash="abc",
+        text="Revenue reported",
+    )
+    source = ChunkSource(
+        chunk_id="chunk:1",
+        source_record_id="AMF:1",
+        ticker="AI.PA",
+        isin="FR0000120073",
+        doc_type="results_release",
+        published_at=datetime(2026, 1, 1, tzinfo=UTC),
+        source_url="https://example.test/report.pdf",
+        source_locator="AMF:1#p1",
+    )
+
+    assert upsert_retrieval_chunks([chunk], chunk_path) == 1
+    assert upsert_retrieval_chunks([chunk], chunk_path) == 1
+    assert upsert_chunk_sources([source], source_path) == 1
+    assert upsert_chunk_sources([source], source_path) == 1
+    assert len(read_retrieval_chunks(chunk_path)) == 1
+    assert len(read_chunk_sources(source_path)) == 1
+
+    replacement = source.model_copy(update={"source_locator": "AMF:1#p2"})
+    assert upsert_chunk_sources([replacement], source_path) == 1
+    stored = read_chunk_sources(source_path)
+    assert set(stored["source_locator"]) == {"AMF:1#p2"}
+
+
+def test_as_of_is_end_of_europe_paris_day():
+    cutoff = parse_as_of(date(2026, 1, 1))
+    assert cutoff.isoformat().startswith("2026-01-31")
+    assert cutoff.hour == 23
+    assert cutoff.minute == 59
+    assert cutoff.tzinfo.key == "Europe/Paris"
+
+
+def test_filters_apply_before_ranking():
+    chunks = pd.DataFrame(
+        [
+            {
+                "chunk_id": "1",
+                "parent_chunk_ids": '["doc1"]',
+                "source_type": "filing",
+                "ticker": "AI.PA",
+                "isin": "FR0000120073",
+                "doc_type": "results_release",
+                "published_at": pd.Timestamp("2026-01-01T22:00:00Z"),
+                "reporting_period": "FY2025",
+                "language": "en",
+                "page_number": 1,
+                "page_label": None,
+                "source_url": "https://example.test/1",
+                "source_locator": "doc1",
+                "attachment_hash": "a",
+                "chunk_content_hash": "h1",
+                "chunker_version": "passage-v1",
+                "text": "Revenue growth",
+                "low_text": False,
+                "is_boilerplate_candidate": False,
+            },
+            {
+                "chunk_id": "2",
+                "parent_chunk_ids": '["doc2"]',
+                "source_type": "news",
+                "ticker": None,
+                "isin": None,
+                "doc_type": "press",
+                "published_at": pd.Timestamp("2026-01-02T10:00:00Z"),
+                "reporting_period": None,
+                "language": "fr",
+                "page_number": None,
+                "page_label": None,
+                "source_url": "https://example.test/2",
+                "source_locator": "doc2",
+                "attachment_hash": None,
+                "chunk_content_hash": "h2",
+                "chunker_version": "passage-v1",
+                "text": "Revenue growth",
+                "low_text": False,
+                "is_boilerplate_candidate": False,
+            },
+        ]
+    )
+
+    ai = prefilter_chunks(chunks, ticker="AI.PA", as_of=date(2026, 1, 1))
+    untagged = prefilter_chunks(chunks, ticker="AI.PA", include_untagged=True)
+
+    assert len(ai) == 1
+    assert set(untagged["ticker"].fillna("untagged")) == {"AI.PA", "untagged"}
+
+
+def test_rrf_uses_per_path_ranks():
+    bm25 = [{"doc_id": "a", "score": 3.0, "text": "A"}]
+    dense = [{"doc_id": "b", "score": 0.9, "text": "B"}]
+    fused = reciprocal_rank_fusion(bm25, dense, k=60, limit=10)
+
+    assert [row["doc_id"] for row in fused] == ["a", "b"]
+    assert fused[0]["bm25_rank"] == 1
+    assert fused[0]["dense_rank"] is None
+
+
+def test_embedding_cache_reuses_exact_text(tmp_path):
+    cache = EmbeddingCache(tmp_path)
+
+    class MockProvider:
+        def embed(self, model_id: str, texts: list[str]) -> tuple[list[list[float]], int]:
+            assert model_id == "mock-model"
+            return [[0.1, 0.2] for _ in texts], len(texts)
+
+    chunks = [
+        type(
+            "Chunk",
+            (),
+            {"chunk_content_hash": "h1", "text": "Revenue"},
+        )()
+    ]
+    first = embed_uncached(chunks, "mock-model", MockProvider(), cache)
+    cache.commit()
+    second = embed_uncached(chunks, "mock-model", MockProvider(), cache)
+    cache.close()
+
+    assert len(first) == len(second) == 1
+    assert first[0].vector == [0.1, 0.2]

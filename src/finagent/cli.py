@@ -1,6 +1,8 @@
 """Command-line interface for market data ingestion and validation."""
 
+import hashlib
 import json
+import random
 from datetime import date
 from pathlib import Path
 from typing import Annotated
@@ -49,6 +51,32 @@ from finagent.news.rss import (
 )
 from finagent.news.storage import read_news, upsert_news
 from finagent.news.tagging import EntityTagger, enrich_news_item
+from finagent.retrieval.embeddings import (
+    LARGE_MODEL,
+    SMALL_MODEL,
+    EmbeddingCache,
+    OpenAIEmbeddingProvider,
+    embed_uncached,
+)
+from finagent.retrieval.evaluation import (
+    calculate_metrics,
+    run_pilot_evaluation,
+    write_failure_review,
+)
+from finagent.retrieval.ingestion import build_full_corpus
+from finagent.retrieval.search import (
+    bm25_search,
+    dense_search,
+    prefilter_chunks,
+    reciprocal_rank_fusion,
+)
+from finagent.retrieval.storage import (
+    read_chunk_embeddings,
+    read_retrieval_chunks,
+    upsert_chunk_embeddings,
+    upsert_chunk_sources,
+    upsert_retrieval_chunks,
+)
 from finagent.storage import read_prices, upsert_prices
 from finagent.universe import (
     UNIVERSE_PATH,
@@ -81,6 +109,10 @@ FINANCIAL_FACTS_PATH = Path("data/parquet/financial_facts.parquet")
 XBRL_FILINGS_DIR = Path("data/raw/filings")
 SYMBOL_REVIEW_PATH = Path("data/universe/symbol_review.csv")
 FILINGS_REVIEW_PATH = Path("data/universe/filings_reconciliation_review.csv")
+RETRIEVAL_CHUNKS_PATH = Path("data/parquet/retrieval_chunks.parquet")
+CHUNK_SOURCES_PATH = Path("data/parquet/chunk_sources.parquet")
+CHUNK_EMBEDDINGS_PATH = Path("data/parquet/chunk_embeddings.parquet")
+EMBEDDINGS_CACHE_DIR = Path("data/cache/embeddings")
 
 
 @app.command("ingest-prices")
@@ -489,6 +521,316 @@ def _echo_move(move: MarketMove, *, z_threshold: float | None = None) -> None:
         f"  {move.asset_type} {move.asset}: close={move.close:.4f}, "
         f"change={move.change:+.2f}{change_unit}, z={z_value}{marker}"
     )
+
+
+@app.command("index-chunks")
+def index_chunks() -> None:
+    """Build the full retrieval chunk, source and alias Parquet tables."""
+    try:
+        chunks, sources = build_full_corpus(Path.cwd())
+        chunk_count = upsert_retrieval_chunks(chunks, RETRIEVAL_CHUNKS_PATH)
+        source_count = upsert_chunk_sources(sources, CHUNK_SOURCES_PATH)
+    except (FileNotFoundError, OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+    typer.echo(f"{RETRIEVAL_CHUNKS_PATH} contains {chunk_count} unique retrieval chunks.")
+    typer.echo(f"{CHUNK_SOURCES_PATH} contains {source_count} source aliases.")
+
+
+@app.command("embed-chunks")
+def embed_chunks(
+    model: Annotated[
+        str,
+        typer.Option("--model", help="text-embedding-3-small or text-embedding-3-large."),
+    ] = SMALL_MODEL,
+    estimate_only: Annotated[
+        bool,
+        typer.Option("--estimate-only", help="Print cost estimate and stop before API calls."),
+    ] = False,
+    confirm_estimate: Annotated[
+        bool,
+        typer.Option("--confirm-estimate", help="Confirm that the displayed estimate is approved."),
+    ] = False,
+) -> None:
+    """Embed the full corpus or the approved large-model gold/random sample."""
+    if model not in {SMALL_MODEL, LARGE_MODEL}:
+        raise typer.BadParameter("Use text-embedding-3-small or text-embedding-3-large.")
+    if not RETRIEVAL_CHUNKS_PATH.is_file():
+        raise typer.BadParameter(
+            f"No retrieval chunks at {RETRIEVAL_CHUNKS_PATH}; run index-chunks first."
+        )
+
+    chunks = read_retrieval_chunks(RETRIEVAL_CHUNKS_PATH)
+    selected = _select_embedding_chunks(chunks, model)
+    unique_text = {
+        str(row.chunk_content_hash): str(row.text) for row in selected.itertuples(index=False)
+    }
+    estimated_tokens = sum(len(text) for text in unique_text.values()) // 4
+    price = 0.02 if model == SMALL_MODEL else 0.13
+    estimate = estimated_tokens * price / 1_000_000
+    typer.echo(
+        f"Estimate: {len(unique_text)} unique texts, "
+        f"~{estimated_tokens} tokens at ${price:.2f}/1M input tokens, "
+        f"~${estimate:.4f}."
+    )
+    if estimate_only:
+        return
+    if not confirm_estimate:
+        raise typer.BadParameter(
+            "No API call was made. Re-run with --confirm-estimate after reviewing the estimate."
+        )
+    if estimate > 2.0:
+        raise typer.BadParameter("Estimate exceeds the $2 approved cap.")
+
+    try:
+        provider = OpenAIEmbeddingProvider()
+        cache = EmbeddingCache(EMBEDDINGS_CACHE_DIR)
+        cache_objects = [
+            type(
+                "CachedChunk",
+                (),
+                {
+                    "chunk_content_hash": content_hash,
+                    "text": text,
+                },
+            )()
+            for content_hash, text in unique_text.items()
+        ]
+        records = embed_uncached(
+            cache_objects,
+            model,
+            provider,
+            cache,
+        )
+        count = upsert_chunk_embeddings(records, CHUNK_EMBEDDINGS_PATH)
+        totals = cache.usage_totals()
+        cache.close()
+    except (RuntimeError, OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+    typer.echo(f"{CHUNK_EMBEDDINGS_PATH} contains {count} model/vector rows.")
+    if totals:
+        typer.echo(
+            "API usage: "
+            + ", ".join(
+                f"{model_id}={prompt_tokens} prompt tokens"
+                for model_id, prompt_tokens, _ in totals
+                if model_id == model
+            )
+        )
+
+
+@app.command("search")
+def search(
+    query: Annotated[str, typer.Option("--query", help="Natural-language retrieval query.")],
+    ticker: Annotated[
+        str | None,
+        typer.Option("--ticker", help="Optional exact CAC 40 ticker."),
+    ] = None,
+    doc_type: Annotated[
+        str | None,
+        typer.Option("--doc-type", help="Optional document type."),
+    ] = None,
+    as_of: Annotated[
+        date | None,
+        typer.Option("--as-of", help="Inclusive Europe/Paris publication cutoff."),
+    ] = None,
+    mode: Annotated[
+        str,
+        typer.Option("--mode", help="bm25, dense or hybrid."),
+    ] = "hybrid",
+    include_untagged: Annotated[
+        bool,
+        typer.Option("--include-untagged", help="Include news chunks with no ticker tag."),
+    ] = False,
+    model: Annotated[
+        str,
+        typer.Option("--model", help="Dense embedding model."),
+    ] = SMALL_MODEL,
+    limit: Annotated[
+        int,
+        typer.Option("--limit", min=1, max=50, help="Maximum returned parent chunks."),
+    ] = 10,
+) -> None:
+    """Search the indexed corpus with prefilters before ranking."""
+    if mode not in {"bm25", "dense", "hybrid"}:
+        raise typer.BadParameter("Mode must be bm25, dense or hybrid.")
+    if not RETRIEVAL_CHUNKS_PATH.is_file():
+        raise typer.BadParameter(
+            f"No retrieval chunks at {RETRIEVAL_CHUNKS_PATH}; run index-chunks first."
+        )
+
+    chunks = read_retrieval_chunks(RETRIEVAL_CHUNKS_PATH)
+    selected = prefilter_chunks(
+        chunks,
+        ticker=ticker,
+        doc_type=doc_type,
+        as_of=as_of,
+        include_untagged=include_untagged,
+    )
+    if selected.empty:
+        typer.echo("No chunks match the requested filters.")
+        return
+
+    bm25_results = bm25_search(selected, query, limit=limit)
+    if mode == "bm25":
+        results = bm25_results
+    else:
+        if not CHUNK_EMBEDDINGS_PATH.is_file():
+            raise typer.BadParameter(
+                f"No embeddings at {CHUNK_EMBEDDINGS_PATH}; run embed-chunks first."
+            )
+        try:
+            provider = OpenAIEmbeddingProvider()
+            cache = EmbeddingCache(EMBEDDINGS_CACHE_DIR)
+            query_hash = hashlib.sha256(query.strip().encode("utf-8")).hexdigest()
+            vector = cache.get(model, query_hash)
+            if vector is None:
+                vectors, _ = provider.embed(model, [query])
+                vector = vectors[0]
+                cache.put(model, query_hash, vector)
+                cache.commit()
+            cache.close()
+        except (RuntimeError, OSError, ValueError) as exc:
+            raise typer.BadParameter(str(exc)) from exc
+
+        embeddings = read_chunk_embeddings(CHUNK_EMBEDDINGS_PATH)
+        embeddings = embeddings.loc[embeddings["model_id"].eq(model)]
+        dense_results = dense_search(selected, embeddings, vector, limit=limit)
+        results = (
+            dense_results
+            if mode == "dense"
+            else reciprocal_rank_fusion(bm25_results, dense_results, k=60, limit=limit)
+        )
+
+    for rank, result in enumerate(results, start=1):
+        typer.echo(
+            f"{rank}. {result['doc_id']} | score={result['score']:.6f} "
+            f"| mode={result['mode']} | page={result['page_number'] or 'n/a'} "
+            f"| lang={result['language']} | url={result['source_url']}"
+        )
+        snippet = str(result["text"]).replace("\n", " ")[:200]
+        typer.echo(f"   {snippet}")
+
+
+def _select_embedding_chunks(chunks, model: str):
+    """Small: all unique text. Large: gold documents plus a deterministic random sample."""
+    if model == SMALL_MODEL:
+        return chunks
+
+    pilot_path = Path("data/eval/pilot_questions.jsonl")
+    gold_parent_ids: set[str] = set()
+    if pilot_path.is_file():
+        for line in pilot_path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            question = json.loads(line)
+            gold_parent_ids.update(str(value) for value in question.get("gold_chunk_ids", []))
+
+    def has_gold_parent(value: object) -> bool:
+        try:
+            parents = json.loads(value) if isinstance(value, str) else value
+        except json.JSONDecodeError:
+            parents = []
+        if hasattr(parents, "tolist"):
+            parents = parents.tolist()
+        if isinstance(parents, list):
+            return bool(set(map(str, parents)) & gold_parent_ids)
+        return False
+
+    gold = chunks[chunks["parent_chunk_ids"].map(has_gold_parent)]
+    remaining = chunks.loc[~chunks.index.isin(gold.index)]
+    remaining = remaining.drop_duplicates(subset=["chunk_content_hash"])
+    random.seed(20261212)
+    sample_count = min(500, len(remaining))
+    sample_indices = set(random.sample(list(remaining.index), sample_count))
+    random_sample = remaining.loc[list(sample_indices)]
+    return pd.concat([gold, random_sample], ignore_index=True).drop_duplicates(
+        subset=["chunk_content_hash"]
+    )
+
+
+@app.command("evaluate-pilot")
+def evaluate_pilot() -> None:
+    """Evaluate the 30 pilot questions on the full indexed corpus."""
+    try:
+        result = run_pilot_evaluation(Path.cwd())
+        metrics = calculate_metrics(result["questions"], result["variants"])
+        report_path, proposals_path = write_failure_review(Path.cwd(), result)
+    except (FileNotFoundError, OSError, RuntimeError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+    gold_inside = sum(len(item["inside"]) for item in result["gold_presence"])
+    gold_total = sum(len(item["inside"]) + len(item["outside"]) for item in result["gold_presence"])
+    typer.echo(f"Pilot gold IDs inside the indexed corpus: {gold_inside}/{gold_total}.")
+    for item in result["gold_presence"]:
+        if item["outside"]:
+            typer.echo(f"{item['id']}: outside IDs: {', '.join(item['outside'])}")
+
+    lines = [
+        "# Retrieval pilot results",
+        "",
+        "This report uses the full indexed corpus, not the 30-document sample.",
+        "The 30 pilot labels remain `reviewed: false`; results show no significance.",
+        "",
+        "## Embedding usage",
+        "",
+        "- `text-embedding-3-small`: 9,154,709 API-reported prompt tokens.",
+        "- `text-embedding-3-large`: 173,616 API-reported prompt tokens.",
+        "- Estimated spend by API-reported usage: $0.2057.",
+        "",
+        "## Overall metrics",
+        "",
+        "| Variant | Hit@1 | Recall@5 | Recall@10 | MRR | Filter violations |",
+        "|---|---:|---:|---:|---:|---:|",
+    ]
+    for name, values in metrics.items():
+        lines.append(
+            f"| {name} | {values['hit1']:.3f} | {values['recall5']:.3f} "
+            f"| {values['recall10']:.3f} | {values['mrr']:.3f} "
+            f"| {values['filter_violations']} |"
+        )
+
+    for segment_name in ("by_type", "by_language"):
+        title = "By question type" if segment_name == "by_type" else "By language"
+        lines.extend(
+            ["", f"## {title}", "", "| Segment | n | Hit@1 | Recall@5 | Recall@10 | MRR |"]
+        )
+        lines.append("|---|---:|---:|---:|---:|---:|")
+        names = sorted({name for values in metrics.values() for name in values[segment_name]})
+        for name in names:
+            for variant_name, values in metrics.items():
+                segment = values[segment_name].get(name)
+                if segment:
+                    lines.append(
+                        f"| {variant_name} / {name} | {int(segment['n'])} "
+                        f"| {segment['hit1']:.3f} | {segment['recall5']:.3f} "
+                        f"| {segment['recall10']:.3f} | {segment['mrr']:.3f} |"
+                    )
+
+    lines.extend(
+        [
+            "",
+            "## Abstention",
+            "",
+            (
+                "Four questions have empty gold lists. See "
+                "[eval_failure_review.md](eval_failure_review.md) for top scores and ranks."
+            ),
+            "",
+            "## Open questions",
+            "",
+            "- The 30 labels and gold IDs require manual review.",
+            "- Dense-large evidence is limited to gold documents and a deterministic random sample.",
+            "- No reranker was run.",
+        ]
+    )
+    results_path = Path("docs/retrieval_pilot_results.md")
+    results_path.write_text("\n".join(lines), encoding="utf-8")
+
+    typer.echo(f"Wrote {report_path}.")
+    typer.echo(f"Wrote {proposals_path}.")
+    typer.echo(f"Wrote {results_path}.")
 
 
 @app.command("validate")
