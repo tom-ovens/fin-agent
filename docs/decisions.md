@@ -287,10 +287,9 @@
   and the same FY2025 sample value (17,099,000,000 EUR), but separate fact
   locators. The recurring operating-result mapping was approved for review.
 - Decision: mark `lvmh_recurring_operating_result` as `reviewed: true`. Map
-  both associates-and-joint-ventures concepts to
-  `lvmh_operating_result_after_associates` using the explicit
-  `allow_multiple_concepts` exception, while retaining each source fact and
-  locator and keeping the mapping `reviewed: false`. Validation reports an
+  both associates-and-joint-ventures concepts to `lvmh_operating_result` using
+  the explicit `allow_multiple_concepts` exception, while retaining each
+  source fact and locator. Validation reports an
   error if mapped concepts differ in value for the same filing, ticker,
   metric, period, context, and unit. The source row around line 65941 is
   labeled “Résultat opérationnel”, preceded by “Autres produits et charges
@@ -299,3 +298,16 @@
   discard one locator.
 - Trade-offs: one query key reflects their identical FY2025 sample values,
   while preserving source evidence and detecting divergence in other periods.
+
+## 022 - Approve the LVMH operating-result mapping
+- Context: the French row label “Résultat opérationnel”, between “Autres
+  produits et charges opérationnels” and “Coût de la dette financière nette”,
+  was confirmed for the FY2025 fact.
+- Decision: name the shared metric `lvmh_operating_result`, retain basis
+  `ifrs_extension`, and set both mapped LVMH concepts to `reviewed: true`.
+  Keep the concepts and locators as separate facts under the existing
+  `allow_multiple_concepts` exception; retain validation for divergent values.
+- Alternatives: keep a more verbose metric key, or split the concepts back
+  into separate metrics.
+- Trade-offs: the concise key reflects the confirmed row label while source
+  concept distinctions, locators, and conflict detection remain explicit.

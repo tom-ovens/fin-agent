@@ -10,11 +10,12 @@ extracted value.
 
 All rows cover the duration 2025-01-01 through 2025-12-31.
 
-The two LVMH concepts mapped to `lvmh_operating_result_after_associates` have
+The two LVMH concepts mapped to `lvmh_operating_result` have
 the same FY2025 value, 17099000000 EUR, with distinct source locators. Both
-facts are preserved; validation flags differing values when filing, period,
-context, and unit match. In the XHTML table around line 65941, the French row
-labels are (verbatim): preceding row, “Autres produits et charges
+facts are preserved and the mapping is `reviewed: true` following confirmation
+of the French row label. Validation flags differing values when filing,
+period, context, and unit match. In the XHTML table around line 65941, the
+French row labels are (verbatim): preceding row, “Autres produits et charges
 opérationnels”; target row, “Résultat opérationnel”; following row, “Coût de
 la dette financière nette”.
 
@@ -31,8 +32,8 @@ la dette financière nette”.
 | BNP.PA | `basic_eps` | `ifrs-full:BasicEarningsLossPerShare` | 10.29 | `iso4217:EUR/xbrli:shares` | yes | `LOCAL:bnp_paribas_urd_2025.zip::bnp_paribas_urd_2025.zip!/bnp-2025-12-31-1-en/reports/bnp-2025-12-31-1-en.html#line=1&fact=fc_176090&index=23238&context=C4` |
 | MC.PA | `revenue` | `ifrs-full:Revenue` | 80807000000 | `iso4217:EUR` | yes | `LOCAL:lvmh_urd_2025.xbri::lvmh_urd_2025.xbri!/IOG4E947OATN0KJYSD45-2025-12-31-1-fr/reports/IOG4E947OATN0KJYSD45-2025-12-31-1-fr.xhtml#line=65793&fact=f1__s1__3__5&index=29642&context=ctx-1` |
 | MC.PA | `lvmh_recurring_operating_result` | `LVM:ProfitLossFromOperatingActivitiesRecurringIncludingShareOfProfitOfEquityAccountedInvestees` | 17755000000 | `iso4217:EUR` | yes | `LOCAL:lvmh_urd_2025.xbri::lvmh_urd_2025.xbri!/IOG4E947OATN0KJYSD45-2025-12-31-1-fr/reports/IOG4E947OATN0KJYSD45-2025-12-31-1-fr.xhtml#line=65903&fact=f1__s1__3__11&index=29722&context=ctx-1` |
-| MC.PA | `lvmh_operating_result_after_associates` | `LVM:ProfitLossFromOperatingActivitiesAfterShareOfProfitLossOfAssociatesAndJointVenturesInOperatingActivity` | 17099000000 | `iso4217:EUR` | no | `LOCAL:lvmh_urd_2025.xbri::lvmh_urd_2025.xbri!/IOG4E947OATN0KJYSD45-2025-12-31-1-fr/reports/IOG4E947OATN0KJYSD45-2025-12-31-1-fr.xhtml#line=65941&fact=f1__s1__3__13&index=29749&context=ctx-1` |
-| MC.PA | `lvmh_operating_result_after_associates` | `LVM:ProfitLossFromOperatingActivitiesAfterShareOfProfitLossOfAssociatesAndJointVentures` | 17099000000 | `iso4217:EUR` | no | `LOCAL:lvmh_urd_2025.xbri::lvmh_urd_2025.xbri!/IOG4E947OATN0KJYSD45-2025-12-31-1-fr/reports/IOG4E947OATN0KJYSD45-2025-12-31-1-fr.xhtml#line=68832&fact=f1__s5__3__5&index=31963&context=ctx-1` |
+| MC.PA | `lvmh_operating_result` | `LVM:ProfitLossFromOperatingActivitiesAfterShareOfProfitLossOfAssociatesAndJointVenturesInOperatingActivity` | 17099000000 | `iso4217:EUR` | yes | `LOCAL:lvmh_urd_2025.xbri::lvmh_urd_2025.xbri!/IOG4E947OATN0KJYSD45-2025-12-31-1-fr/reports/IOG4E947OATN0KJYSD45-2025-12-31-1-fr.xhtml#line=65941&fact=f1__s1__3__13&index=29749&context=ctx-1` |
+| MC.PA | `lvmh_operating_result` | `LVM:ProfitLossFromOperatingActivitiesAfterShareOfProfitLossOfAssociatesAndJointVentures` | 17099000000 | `iso4217:EUR` | yes | `LOCAL:lvmh_urd_2025.xbri::lvmh_urd_2025.xbri!/IOG4E947OATN0KJYSD45-2025-12-31-1-fr/reports/IOG4E947OATN0KJYSD45-2025-12-31-1-fr.xhtml#line=68832&fact=f1__s5__3__5&index=31963&context=ctx-1` |
 | MC.PA | `group_share_net_result` | `ifrs-full:ProfitLossAttributableToOwnersOfParent` | 10878000000 | `iso4217:EUR` | yes | `LOCAL:lvmh_urd_2025.xbri::lvmh_urd_2025.xbri!/IOG4E947OATN0KJYSD45-2025-12-31-1-fr/reports/IOG4E947OATN0KJYSD45-2025-12-31-1-fr.xhtml#line=66089&fact=f1__s1__3__21&index=29856&context=ctx-1` |
 | MC.PA | `basic_eps` | `ifrs-full:BasicEarningsLossPerShare` | 21.86 | `iso4217:EUR/xbrli:shares` | yes | `LOCAL:lvmh_urd_2025.xbri::lvmh_urd_2025.xbri!/IOG4E947OATN0KJYSD45-2025-12-31-1-fr/reports/IOG4E947OATN0KJYSD45-2025-12-31-1-fr.xhtml#line=66110&fact=f1__s1__3__22&index=29872&context=ctx-1` |
 | SAN.PA | `net_sales` | `ifrs-full:RevenueFromSaleOfGoods` | 43626000000 | `iso4217:EUR` | yes | `LOCAL:sanofi_urd_2025.zip::sanofi_urd_2025.zip!/sny-2025-12-31-2-fr/reports/sny-2025-12-31-2-fr.xhtml#line=111&fact=f-9&index=82742&context=c-1` |

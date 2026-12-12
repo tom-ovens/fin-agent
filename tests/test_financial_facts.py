@@ -149,7 +149,7 @@ def test_metric_registry_contains_only_sample_package_mappings():
         )[0][1].basis
         == "ifrs_extension"
     )
-    after_associates = "lvmh_operating_result_after_associates"
+    operating_result = "lvmh_operating_result"
     first_associates_concept = registry.mappings_for(
         "MC.PA",
         "LVM:ProfitLossFromOperatingActivitiesAfterShareOfProfitLossOfAssociatesAndJointVentures",
@@ -158,11 +158,15 @@ def test_metric_registry_contains_only_sample_package_mappings():
         "MC.PA",
         "LVM:ProfitLossFromOperatingActivitiesAfterShareOfProfitLossOfAssociatesAndJointVenturesInOperatingActivity",
     )[0]
-    assert first_associates_concept[0] == after_associates
-    assert second_associates_concept[0] == after_associates
+    assert first_associates_concept[0] == operating_result
+    assert second_associates_concept[0] == operating_result
+    assert first_associates_concept[1].basis == "ifrs_extension"
+    assert second_associates_concept[1].basis == "ifrs_extension"
+    assert first_associates_concept[1].reviewed is True
+    assert second_associates_concept[1].reviewed is True
     assert "identical FY2025 sample values" in first_associates_concept[1].notes
     assert any(
-        allowance.ticker == "MC.PA" and allowance.metric == after_associates
+        allowance.ticker == "MC.PA" and allowance.metric == operating_result
         for allowance in registry.allow_multiple_concepts
     )
     assert (
@@ -481,7 +485,7 @@ def test_validate_financial_facts_flags_conflicting_mapped_concepts(tmp_path):
         }
     )
     first = first.model_copy(update={"duplicate_status": "single"})
-    metric = "lvmh_operating_result_after_associates"
+    metric = "lvmh_operating_result"
     registry = MetricRegistry(
         metrics={
             metric: [
