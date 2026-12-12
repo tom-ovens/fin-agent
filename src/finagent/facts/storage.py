@@ -13,8 +13,12 @@ FACT_COLUMNS = tuple(FinancialFact.model_fields)
 FACT_KEY_COLUMNS = ("fact_id",)
 
 
-def upsert_xbrl_facts(facts: list[FinancialFact], path: Path) -> int:
-    """Insert or replace facts by stable fact ID and return the stored row count."""
+def upsert_xbrl_facts(
+    facts: list[FinancialFact],
+    path: Path,
+    replace_source_filing_ids: set[str] | None = None,
+) -> int:
+    """Upsert facts, optionally replacing all stored rows for selected filings."""
     incoming = pd.DataFrame(
         [_fact_to_row(fact) for fact in facts],
         columns=FACT_COLUMNS,
@@ -24,8 +28,12 @@ def upsert_xbrl_facts(facts: list[FinancialFact], path: Path) -> int:
         missing = set(FACT_COLUMNS) - set(existing.columns)
         if missing:
             raise ValueError(f"Stored XBRL facts are missing columns: {', '.join(sorted(missing))}")
+        if replace_source_filing_ids:
+            existing = existing.loc[~existing["source_filing_id"].isin(replace_source_filing_ids)]
         incoming = pd.concat([existing.loc[:, FACT_COLUMNS], incoming], ignore_index=True)
     if incoming.empty:
+        if path.exists() and replace_source_filing_ids:
+            _write_parquet_atomically(incoming, path)
         return 0
 
     incoming = (

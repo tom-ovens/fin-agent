@@ -730,9 +730,13 @@ def validate_financial_facts(
         "value",
         "unit",
         "currency",
+        "period_start",
         "period_end",
         "period_type",
         "metric",
+        "concept_qname",
+        "source_filing_id",
+        "context_id",
         "source_locator",
         "source_sign",
         "scale",
@@ -819,6 +823,34 @@ def validate_financial_facts(
             )
 
     if not mapped_facts.empty:
+        concept_identity = [
+            "source_filing_id",
+            "ticker",
+            "metric",
+            "period_start",
+            "period_end",
+            "period_type",
+            "context_id",
+            "unit",
+        ]
+        conflicting_concept_groups = [
+            rows
+            for _, rows in mapped_facts.groupby(concept_identity, dropna=False, sort=False)
+            if rows["concept_qname"].nunique(dropna=False) > 1
+            and rows["value"].nunique(dropna=False) > 1
+        ]
+        if conflicting_concept_groups:
+            issues.append(
+                ValidationIssue(
+                    code="conflicting_metric_concept_values",
+                    message=(
+                        f"Found {len(conflicting_concept_groups)} ticker/metric/context "
+                        "groups with different values across mapped concepts"
+                    ),
+                    severity="error",
+                )
+            )
+
         revenue = mapped_facts.loc[
             mapped_facts["metric"].astype(str).eq("revenue")
             & mapped_facts["dimensions"].map(lambda value: not has_dimensions(value))

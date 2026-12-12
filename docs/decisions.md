@@ -281,3 +281,21 @@
 - Trade-offs: queries use more precise metric keys and cannot silently
   conflate measures; intentional multi-concept metrics require a visible
   exception and explicit downstream interpretation.
+
+## 021 - Share LVMH metric key with conflict validation
+- Context: two LVMH extension concepts have the same English taxonomy label
+  and the same FY2025 sample value (17,099,000,000 EUR), but separate fact
+  locators. The recurring operating-result mapping was approved for review.
+- Decision: mark `lvmh_recurring_operating_result` as `reviewed: true`. Map
+  both associates-and-joint-ventures concepts to
+  `lvmh_operating_result_after_associates` using the explicit
+  `allow_multiple_concepts` exception, while retaining each source fact and
+  locator and keeping the mapping `reviewed: false`. Validation reports an
+  error if mapped concepts differ in value for the same filing, ticker,
+  metric, period, context, and unit. The source row around line 65941 is
+  labeled “Résultat opérationnel”, preceded by “Autres produits et charges
+  opérationnels” and followed by “Coût de la dette financière nette”.
+- Alternatives: keep separate metric keys, or collapse the concepts and
+  discard one locator.
+- Trade-offs: one query key reflects their identical FY2025 sample values,
+  while preserving source evidence and detecting divergence in other periods.

@@ -297,8 +297,13 @@ def extract_facts(
         extractor = ArelleFactExtractor()
         raw_facts = [fact for package in selected for fact in extractor.extract(package)]
         mapped_facts = map_financial_facts(raw_facts, load_metric_registry())
-        raw_count = upsert_xbrl_facts(raw_facts, RAW_XBRL_FACTS_PATH)
-        mapped_count = upsert_xbrl_facts(mapped_facts, FINANCIAL_FACTS_PATH)
+        filing_ids = {package.filing_id for package in selected}
+        raw_count = upsert_xbrl_facts(
+            raw_facts, RAW_XBRL_FACTS_PATH, replace_source_filing_ids=filing_ids
+        )
+        mapped_count = upsert_xbrl_facts(
+            mapped_facts, FINANCIAL_FACTS_PATH, replace_source_filing_ids=filing_ids
+        )
     except (FileNotFoundError, OSError, ValueError) as exc:
         raise typer.BadParameter(str(exc)) from exc
 

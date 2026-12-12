@@ -62,18 +62,17 @@ metrics:
       basis: recurring
       applies_to: [MC.PA]
       notes: LVMH recurring operating result including the share of profit of equity-accounted investees.
-      reviewed: false
+      reviewed: true
   lvmh_operating_result_after_associates:
     - concept_qname: LVM:ProfitLossFromOperatingActivitiesAfterShareOfProfitLossOfAssociatesAndJointVentures
       basis: ifrs_extension
       applies_to: [MC.PA]
-      notes: LVMH operating result after share of profit or loss of associates and joint ventures.
+      notes: The two LVMH concepts mapped here had identical FY2025 sample values (17,099,000,000 EUR) but distinct locators; retain both facts and flag future differences.
       reviewed: false
-  lvmh_operating_result_associates_in_operating_activity:
     - concept_qname: LVM:ProfitLossFromOperatingActivitiesAfterShareOfProfitLossOfAssociatesAndJointVenturesInOperatingActivity
       basis: ifrs_extension
       applies_to: [MC.PA]
-      notes: LVMH operating result including associates and joint ventures in operating activity.
+      notes: The two LVMH concepts mapped here had identical FY2025 sample values (17,099,000,000 EUR) but distinct locators; retain both facts and flag future differences.
       reviewed: false
   gross_operating_income:
     - concept_qname: bnpp:GrossOperatingIncomeFromContinuingActivities
@@ -123,3 +122,6 @@ metrics:
       applies_to: [AI.PA, BNP.PA, MC.PA, SAN.PA, TTE.PA]
       notes: IFRS basic earnings or loss per share; the per-share unit must be preserved.
       reviewed: true
+allow_multiple_concepts:
+  - ticker: MC.PA
+    metric: lvmh_operating_result_after_associates

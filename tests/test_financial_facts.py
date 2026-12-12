@@ -149,6 +149,22 @@ def test_metric_registry_contains_only_sample_package_mappings():
         )[0][1].basis
         == "ifrs_extension"
     )
+    after_associates = "lvmh_operating_result_after_associates"
+    first_associates_concept = registry.mappings_for(
+        "MC.PA",
+        "LVM:ProfitLossFromOperatingActivitiesAfterShareOfProfitLossOfAssociatesAndJointVentures",
+    )[0]
+    second_associates_concept = registry.mappings_for(
+        "MC.PA",
+        "LVM:ProfitLossFromOperatingActivitiesAfterShareOfProfitLossOfAssociatesAndJointVenturesInOperatingActivity",
+    )[0]
+    assert first_associates_concept[0] == after_associates
+    assert second_associates_concept[0] == after_associates
+    assert "identical FY2025 sample values" in first_associates_concept[1].notes
+    assert any(
+        allowance.ticker == "MC.PA" and allowance.metric == after_associates
+        for allowance in registry.allow_multiple_concepts
+    )
     assert (
         registry.mappings_for(
             "BNP.PA",
@@ -161,7 +177,7 @@ def test_metric_registry_contains_only_sample_package_mappings():
             "MC.PA",
             "LVM:ProfitLossFromOperatingActivitiesRecurringIncludingShareOfProfitOfEquityAccountedInvestees",
         )[0][1].reviewed
-        is False
+        is True
     )
 
 
@@ -229,6 +245,15 @@ def test_xbrl_fact_upsert_is_idempotent_and_duckdb_reads_decimal(tmp_path):
         .fetchall()
     )
     assert result == [("25.00",), ("1234.56",), ("1234.57",)]
+    assert (
+        upsert_xbrl_facts(
+            [facts[0]],
+            path,
+            replace_source_filing_ids={"LOCAL:synthetic.xbri"},
+        )
+        == 1
+    )
+    assert len(read_xbrl_facts(path)) == 1
 
 
 def test_package_discovery_uses_zip_signature_and_universe_mapping(tmp_path):
@@ -307,10 +332,15 @@ def test_extract_facts_command_selects_ticker_and_stores_both_tables(monkeypatch
         "map_financial_facts",
         lambda *_: [mapped_fact],
     )
+
+    def fake_upsert(facts, path, *, replace_source_filing_ids):
+        stored.append((facts, path, replace_source_filing_ids))
+        return len(facts)
+
     monkeypatch.setattr(
         cli,
         "upsert_xbrl_facts",
-        lambda facts, path: stored.append((facts, path)) or len(facts),
+        fake_upsert,
     )
     monkeypatch.setattr(cli, "RAW_XBRL_FACTS_PATH", tmp_path / "raw-facts.parquet")
     monkeypatch.setattr(cli, "FINANCIAL_FACTS_PATH", tmp_path / "mapped-facts.parquet")
@@ -320,8 +350,8 @@ def test_extract_facts_command_selects_ticker_and_stores_both_tables(monkeypatch
     assert result.exit_code == 0
     assert "Extracted 1 numeric source facts" in result.output
     assert stored == [
-        ([raw_fact], tmp_path / "raw-facts.parquet"),
-        ([mapped_fact], tmp_path / "mapped-facts.parquet"),
+        ([raw_fact], tmp_path / "raw-facts.parquet", {"LOCAL:synthetic.xbri"}),
+        ([mapped_fact], tmp_path / "mapped-facts.parquet", {"LOCAL:synthetic.xbri"}),
     ]
 
 
@@ -429,6 +459,77 @@ def test_validate_financial_facts_reports_bad_provenance_units_and_values(tmp_pa
         "missing_mapped_fact_locator",
         "nonpositive_revenue_fact",
     } <= {issue.code for issue in report.issues}
+
+
+def test_validate_financial_facts_flags_conflicting_mapped_concepts(tmp_path):
+    facts = _synthetic_facts(tmp_path)
+    first = next(fact for fact in facts if fact.source_fact_id == "rev-a")
+    second_source = next(fact for fact in facts if fact.source_fact_id == "extension")
+    second = second_source.model_copy(
+        update={
+            "ticker": first.ticker,
+            "isin": first.isin,
+            "period_start": first.period_start,
+            "period_end": first.period_end,
+            "period_type": first.period_type,
+            "context_id": first.context_id,
+            "dimensions": first.dimensions,
+            "unit": first.unit,
+            "currency": first.currency,
+            "value": first.value,
+            "duplicate_status": "single",
+        }
+    )
+    first = first.model_copy(update={"duplicate_status": "single"})
+    metric = "lvmh_operating_result_after_associates"
+    registry = MetricRegistry(
+        metrics={
+            metric: [
+                {
+                    "concept_qname": "ex:Revenue",
+                    "basis": "ifrs_extension",
+                    "applies_to": ["AI.PA"],
+                    "notes": "Synthetic first concept.",
+                    "reviewed": False,
+                },
+                {
+                    "concept_qname": "ex:CustomMetric",
+                    "basis": "ifrs_extension",
+                    "applies_to": ["AI.PA"],
+                    "notes": "Synthetic second concept.",
+                    "reviewed": False,
+                },
+            ]
+        },
+        allow_multiple_concepts=[{"ticker": "AI.PA", "metric": metric}],
+    )
+    universe = [
+        Stock(ticker="AI.PA", name="Air Liquide", isin="FR0000120073", sector="Industrials")
+    ]
+
+    identical_mapped = map_financial_facts([first, second], registry)
+    assert len(identical_mapped) == 2
+    identical_report = validate_financial_facts(
+        pd.DataFrame([first.model_dump(mode="python"), second.model_dump(mode="python")]),
+        pd.DataFrame([fact.model_dump(mode="python") for fact in identical_mapped]),
+        universe,
+    )
+    assert "conflicting_metric_concept_values" not in {
+        issue.code for issue in identical_report.issues
+    }
+
+    conflicting_second = second.model_copy(update={"value": first.value + Decimal(1)})
+    conflicting_mapped = map_financial_facts([first, conflicting_second], registry)
+    conflicting_report = validate_financial_facts(
+        pd.DataFrame(
+            [first.model_dump(mode="python"), conflicting_second.model_dump(mode="python")]
+        ),
+        pd.DataFrame([fact.model_dump(mode="python") for fact in conflicting_mapped]),
+        universe,
+    )
+    assert "conflicting_metric_concept_values" in {
+        issue.code for issue in conflicting_report.issues
+    }
 
 
 @pytest.mark.parametrize(
