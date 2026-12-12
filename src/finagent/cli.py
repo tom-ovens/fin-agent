@@ -9,6 +9,18 @@ import pandas as pd
 import typer
 
 from finagent.exposures import load_exposures
+from finagent.filings.info_financiere import (
+    InfoFinanciereProvider,
+    MissingFilingAttachmentError,
+)
+from finagent.filings.pdf import chunk_filing_pages, extract_pdf_pages
+from finagent.filings.reconciliation import reconcile_universe
+from finagent.filings.storage import (
+    read_filing_chunks,
+    read_filings,
+    upsert_filing_chunks,
+    upsert_filings,
+)
 from finagent.market.base import MarketDataProvider
 from finagent.market.factor_storage import read_factor_prices, upsert_factor_prices
 from finagent.market.factors import load_factors
@@ -39,18 +51,23 @@ from finagent.universe import (
     write_symbol_review,
 )
 from finagent.validation import (
+    filings_coverage_report,
     news_coverage_report,
     normalize_company_name,
     validate_factor_prices,
+    validate_filings,
     validate_news,
     validate_prices,
 )
 
-app = typer.Typer(help="Ingest and validate CAC 40 daily market data.")
+app = typer.Typer(help="Ingest and validate CAC 40 market, news, and filing data.")
 PRICES_PATH = Path("data/parquet/prices.parquet")
 FACTOR_PRICES_PATH = Path("data/parquet/factor_prices.parquet")
 NEWS_PATH = Path("data/parquet/news.parquet")
+FILINGS_PATH = Path("data/parquet/filings.parquet")
+FILING_CHUNKS_PATH = Path("data/parquet/filing_chunks.parquet")
 SYMBOL_REVIEW_PATH = Path("data/universe/symbol_review.csv")
+FILINGS_REVIEW_PATH = Path("data/universe/filings_reconciliation_review.csv")
 
 
 @app.command("ingest-prices")
@@ -109,6 +126,126 @@ def _ingest_factor_data(start: date, provider: MarketDataProvider) -> None:
     factor_prices = factor_prices.drop(columns="ticker")
     row_count = upsert_factor_prices(factor_prices, FACTOR_PRICES_PATH)
     typer.echo(f"Stored {row_count} unique factor rows in {FACTOR_PRICES_PATH}.")
+
+
+@app.command("reconcile-universe")
+def reconcile_universe_command(
+    approved_isins: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--approve",
+            help="Explicitly approve an exact-ISIN AMF candidate after manual review.",
+        ),
+    ] = None,
+) -> None:
+    """Match universe issuers to current AMF records by exact ISIN."""
+    universe = _load_universe()
+    provider = InfoFinanciereProvider(
+        ticker_by_isin={stock.isin: stock.ticker for stock in universe}
+    )
+    try:
+        with provider:
+            results = reconcile_universe(
+                universe,
+                provider,
+                UNIVERSE_PATH,
+                FILINGS_REVIEW_PATH,
+                approved_isins={
+                    isin.strip().upper() for isin in (approved_isins or []) if isin.strip()
+                },
+            )
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+    counts: dict[str, int] = {}
+    for result in results:
+        counts[result.coverage] = counts.get(result.coverage, 0) + 1
+        typer.echo(f"{result.ticker}: {result.coverage} - {result.note}")
+    typer.echo(
+        "Reconciliation totals: "
+        + ", ".join(f"{key}={value}" for key, value in sorted(counts.items()))
+    )
+    typer.echo(f"Review candidates written to {FILINGS_REVIEW_PATH}.")
+
+
+@app.command("ingest-filings")
+def ingest_filings(
+    since: Annotated[
+        date,
+        typer.Option("--since", help="Earliest filing publication date (YYYY-MM-DD)."),
+    ],
+    isins: Annotated[
+        list[str] | None,
+        typer.Option("--isin", help="Restrict to a verified issuer ISIN; may be repeated."),
+    ] = None,
+) -> None:
+    """Download supported AMF filings and store metadata and PDF page chunks."""
+    universe = _load_universe()
+    verified = [stock for stock in universe if stock.filings_coverage == "amf_verified"]
+    if isins:
+        requested_isins = {isin.strip().upper() for isin in isins if isin.strip()}
+        verified_by_isin = {stock.isin: stock for stock in verified}
+        unverified_isins = requested_isins - set(verified_by_isin)
+        if unverified_isins:
+            raise typer.BadParameter(
+                "Only AMF-verified issuers can be ingested; unverified ISINs: "
+                + ", ".join(sorted(unverified_isins))
+            )
+        selected = [verified_by_isin[isin] for isin in sorted(requested_isins)]
+    else:
+        selected = verified
+    if not selected:
+        raise typer.BadParameter(
+            "No AMF-verified issuers are configured; run reconcile-universe first."
+        )
+
+    provider = InfoFinanciereProvider(
+        ticker_by_isin={stock.isin: stock.ticker for stock in selected}
+    )
+    downloaded_filings = []
+    chunks = []
+    missing_attachments: list[MissingFilingAttachmentError] = []
+    try:
+        with provider:
+            filings = provider.list_filings([stock.isin for stock in selected], since)
+            for filing in filings:
+                try:
+                    stored_filing = provider.download(filing)
+                except MissingFilingAttachmentError as exc:
+                    missing_attachments.append(exc)
+                    downloaded_filings.append(filing)
+                    continue
+                if stored_filing.raw_path is None:
+                    raise ValueError(f"No raw path recorded for filing {filing.filing_id}")
+                if (
+                    stored_filing.raw_path.suffix.casefold() == ".pdf"
+                    or stored_filing.media_type == "application/pdf"
+                ):
+                    pages = extract_pdf_pages(stored_filing.raw_path)
+                    chunks.extend(chunk_filing_pages(stored_filing, pages))
+                    stored_filing = stored_filing.model_copy(
+                        update={"extraction_status": "extracted"}
+                    )
+                else:
+                    stored_filing = stored_filing.model_copy(
+                        update={"extraction_status": "deferred"}
+                    )
+                downloaded_filings.append(stored_filing)
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+    filing_count = upsert_filings(downloaded_filings, FILINGS_PATH)
+    chunk_count = upsert_filing_chunks(chunks, FILING_CHUNKS_PATH)
+    typer.echo(f"{FILINGS_PATH} now contains {filing_count} unique filings.")
+    typer.echo(f"{FILING_CHUNKS_PATH} now contains {chunk_count} page chunks.")
+    for skipped_type, count in sorted(provider.skipped_type_counts.items()):
+        typer.echo(f"Skipped unsupported AMF type ({count}): {skipped_type}")
+    for missing in missing_attachments:
+        typer.echo(
+            f"Attachment unavailable (HTTP 404); filing metadata retained for retry: "
+            f"{missing.filing_id} - {missing.url}",
+            err=True,
+        )
 
 
 @app.command("detect-moves")
@@ -233,7 +370,7 @@ def _echo_move(move: MarketMove, *, z_threshold: float | None = None) -> None:
 
 @app.command("validate")
 def validate() -> None:
-    """Validate stored prices and news metadata."""
+    """Validate stored market, news, and filing data."""
     universe = _load_universe()
     try:
         prices = read_prices(PRICES_PATH)
@@ -282,6 +419,34 @@ def validate() -> None:
     else:
         typer.echo(f"INFO: No stored news at {NEWS_PATH}; news checks skipped.")
 
+    filings = pd.DataFrame()
+    chunks = pd.DataFrame(columns=["filing_id", "page_number"])
+    if FILINGS_PATH.is_file():
+        filings = read_filings(FILINGS_PATH)
+        if FILING_CHUNKS_PATH.is_file():
+            chunks = read_filing_chunks(FILING_CHUNKS_PATH)
+        reports.append(validate_filings(filings, chunks, universe))
+    else:
+        typer.echo(f"INFO: No stored filings at {FILINGS_PATH}; filing checks skipped.")
+    typer.echo("Filing coverage by ticker:")
+    for coverage in filings_coverage_report(filings, universe):
+        types = (
+            ", ".join(
+                f"{doc_type}={count}"
+                for doc_type, count in sorted(coverage.filings_by_type.items())
+            )
+            or "none"
+        )
+        last_published = (
+            coverage.last_published_at.isoformat()
+            if coverage.last_published_at is not None
+            else "n/a"
+        )
+        typer.echo(
+            f"  {coverage.ticker}: {coverage.coverage_status}; types={types}; "
+            f"last_published={last_published}"
+        )
+
     for report in reports:
         for issue in report.issues:
             typer.echo(f"{issue.severity.upper()}: {issue.message}")
@@ -289,7 +454,7 @@ def validate() -> None:
     if any(not report.is_valid for report in reports):
         raise typer.Exit(code=1)
     if all(not report.issues for report in reports):
-        typer.echo("Price and news data validation passed.")
+        typer.echo("Stored market, news, and filing data validation passed.")
 
 
 @app.command("resolve-symbols")

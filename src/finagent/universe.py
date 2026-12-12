@@ -5,12 +5,14 @@ import os
 import tempfile
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 UNIVERSE_PATH = Path(__file__).resolve().parents[2] / "data" / "universe" / "cac40.csv"
 EXPECTED_TICKER_COUNT = 40
 REQUIRED_COLUMNS = {"ticker", "name", "isin", "sector", "aliases"}
+FilingsCoverage = Literal["amf_verified", "amf_unverified", "ir_only"]
 
 
 class Stock(BaseModel):
@@ -25,6 +27,11 @@ class Stock(BaseModel):
     aliases: list[str] = Field(default_factory=list)
     exclude_patterns: list[str] = Field(default_factory=list)
     marketaux_symbol: str | None = None
+    amf_issuer_name: str | None = None
+    filings_coverage: FilingsCoverage = "amf_unverified"
+    reconciliation_note: str | None = None
+    legal_name: str | None = None
+    legal_name_source: str | None = None
 
 
 def load_universe(path: Path = UNIVERSE_PATH) -> list[Stock]:
@@ -58,6 +65,11 @@ def load_universe(path: Path = UNIVERSE_PATH) -> list[Stock]:
                     if pattern.strip()
                 ],
                 marketaux_symbol=(row.get("marketaux_symbol") or "").strip() or None,
+                amf_issuer_name=(row.get("amf_issuer_name") or "").strip() or None,
+                filings_coverage=(row.get("filings_coverage") or "").strip() or "amf_unverified",
+                reconciliation_note=(row.get("reconciliation_note") or "").strip() or None,
+                legal_name=(row.get("legal_name") or "").strip() or None,
+                legal_name_source=(row.get("legal_name_source") or "").strip() or None,
             )
             for row in reader
         ]
@@ -101,6 +113,50 @@ def update_marketaux_symbols(
 
     handle, temporary_name = tempfile.mkstemp(
         dir=path.parent, prefix=f".{path.name}.", suffix=".tmp"
+    )
+    os.close(handle)
+    temporary_path = Path(temporary_name)
+    try:
+        with temporary_path.open("w", encoding="utf-8", newline="") as csv_file:
+            writer = csv.DictWriter(csv_file, fieldnames=fieldnames, extrasaction="ignore")
+            writer.writeheader()
+            writer.writerows(rows)
+        os.replace(temporary_path, path)
+    finally:
+        if temporary_path.exists():
+            temporary_path.unlink()
+
+
+def update_filings_reconciliation(
+    path: Path,
+    updates: Mapping[str, tuple[str | None, FilingsCoverage, str]],
+) -> None:
+    """Persist reviewed AMF names and coverage states without changing other columns."""
+    load_universe(path)
+    with path.open(encoding="utf-8-sig", newline="") as csv_file:
+        reader = csv.DictReader(csv_file)
+        fieldnames = list(reader.fieldnames or [])
+        rows = list(reader)
+
+    for column in ("amf_issuer_name", "filings_coverage", "reconciliation_note"):
+        if column not in fieldnames:
+            fieldnames.append(column)
+    for row in rows:
+        update = updates.get(row["ticker"])
+        if update is None:
+            row.setdefault("amf_issuer_name", "")
+            row.setdefault("filings_coverage", "amf_unverified")
+            row.setdefault("reconciliation_note", "")
+            continue
+        amf_issuer_name, coverage, note = update
+        row["amf_issuer_name"] = amf_issuer_name or ""
+        row["filings_coverage"] = coverage
+        row["reconciliation_note"] = note
+
+    handle, temporary_name = tempfile.mkstemp(
+        dir=path.parent,
+        prefix=f".{path.name}.",
+        suffix=".tmp",
     )
     os.close(handle)
     temporary_path = Path(temporary_name)

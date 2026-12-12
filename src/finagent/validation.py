@@ -14,6 +14,7 @@ from pydantic import BaseModel
 
 from finagent.news.base import NewsEntity
 from finagent.news.storage import normalize_news_title_hash, normalize_news_url
+from finagent.universe import Stock
 
 PRICE_COLUMNS = ("ticker", "date", "open", "high", "low", "close", "volume")
 FACTOR_PRICE_COLUMNS = ("factor", "date", "open", "high", "low", "close", "volume")
@@ -50,6 +51,16 @@ class NewsCoverageReport(BaseModel):
     no_ticker_share: float
     duplicate_items: int
     zero_feeds: list[str]
+
+
+class FilingTickerCoverage(BaseModel):
+    """Filing counts and explicit coverage state for one universe ticker."""
+
+    ticker: str
+    coverage_status: str
+    filings_by_type: dict[str, int]
+    last_published_at: datetime | None
+    note: str | None = None
 
 
 def validate_prices(
@@ -360,6 +371,181 @@ def validate_news(
     return ValidationReport(issues=issues)
 
 
+def validate_filings(
+    filings: pd.DataFrame,
+    chunks: pd.DataFrame,
+    universe: Sequence[Stock],
+) -> ValidationReport:
+    """Validate filing identity, universe membership, approval, and page references."""
+    required_filing_columns = {
+        "dissemination_code",
+        "uin",
+        "isin",
+        "ticker",
+        "doc_type",
+        "published_at",
+    }
+    missing_filing_columns = required_filing_columns - set(filings.columns)
+    if missing_filing_columns:
+        return ValidationReport(
+            issues=[
+                ValidationIssue(
+                    code="missing_filing_columns",
+                    message=(
+                        "Missing required filing columns: "
+                        f"{', '.join(sorted(missing_filing_columns))}"
+                    ),
+                    severity="error",
+                )
+            ]
+        )
+
+    issues: list[ValidationIssue] = []
+    duplicate_filings = filings.duplicated(
+        subset=["dissemination_code", "uin"],
+        keep=False,
+    )
+    if duplicate_filings.any():
+        issues.append(
+            ValidationIssue(
+                code="duplicate_filing_identity",
+                message=(
+                    "Found "
+                    f"{int(duplicate_filings.sum())} filings with duplicate dissemination-code/UIN keys"
+                ),
+                severity="error",
+            )
+        )
+    if "content_hash" in filings.columns:
+        content_hashes = filings["content_hash"].dropna().astype(str)
+        content_hashes = content_hashes[content_hashes.str.strip().ne("")]
+        duplicate_content = content_hashes.duplicated(keep=False)
+        if duplicate_content.any():
+            issues.append(
+                ValidationIssue(
+                    code="duplicate_filing_content",
+                    message=(
+                        f"Found {int(duplicate_content.sum())} filings sharing attachment "
+                        "content hashes; filing identities and corrections remain separate"
+                    ),
+                    severity="warning",
+                )
+            )
+
+    stocks_by_isin = {stock.isin: stock for stock in universe}
+    unknown_isins = filings["isin"].isna() | ~filings["isin"].astype(str).isin(stocks_by_isin)
+    if unknown_isins.any():
+        issues.append(
+            ValidationIssue(
+                code="filing_isin_not_in_universe",
+                message=f"Found {int(unknown_isins.sum())} filings whose ISIN is missing from the universe",
+                severity="error",
+            )
+        )
+
+    unapproved = []
+    for row in filings.loc[~unknown_isins].itertuples(index=False):
+        stock = stocks_by_isin[str(row.isin)]
+        if stock.filings_coverage != "amf_verified":
+            unapproved.append(stock.ticker)
+    if unapproved:
+        issues.append(
+            ValidationIssue(
+                code="unapproved_filing_issuer",
+                message=(
+                    "Filings exist for issuers not marked amf_verified: "
+                    f"{', '.join(sorted(set(unapproved)))}"
+                ),
+                severity="error",
+            )
+        )
+
+    chunk_columns = {"filing_id", "page_number"}
+    missing_chunk_columns = chunk_columns - set(chunks.columns)
+    if chunks.empty and not missing_chunk_columns:
+        return ValidationReport(issues=issues)
+    if missing_chunk_columns:
+        issues.append(
+            ValidationIssue(
+                code="missing_filing_chunk_columns",
+                message=(
+                    "Missing required filing chunk columns: "
+                    f"{', '.join(sorted(missing_chunk_columns))}"
+                ),
+                severity="error",
+            )
+        )
+        return ValidationReport(issues=issues)
+
+    parsed_pages = pd.to_numeric(chunks["page_number"], errors="coerce")
+    invalid_pages = parsed_pages.isna() | parsed_pages.lt(1)
+    if invalid_pages.any():
+        issues.append(
+            ValidationIssue(
+                code="invalid_filing_page_number",
+                message=f"Found {int(invalid_pages.sum())} chunks without a positive page number",
+                severity="error",
+            )
+        )
+    if "filing_id" in filings.columns:
+        known_ids = set(filings["filing_id"].dropna().astype(str))
+        orphan_chunks = ~chunks["filing_id"].astype(str).isin(known_ids)
+        if orphan_chunks.any():
+            issues.append(
+                ValidationIssue(
+                    code="orphan_filing_chunk",
+                    message=f"Found {int(orphan_chunks.sum())} chunks without filing metadata",
+                    severity="error",
+                )
+            )
+    return ValidationReport(issues=issues)
+
+
+def filings_coverage_report(
+    filings: pd.DataFrame,
+    universe: Sequence[Stock],
+) -> list[FilingTickerCoverage]:
+    """Report filing counts and dates for every ticker, including unserved sources."""
+    report: list[FilingTickerCoverage] = []
+    for stock in universe:
+        rows = (
+            filings.loc[filings["isin"].astype(str) == stock.isin] if "isin" in filings else filings
+        )
+        counts = (
+            {
+                str(doc_type): int(count)
+                for doc_type, count in rows["doc_type"].value_counts().items()
+            }
+            if "doc_type" in rows
+            else {}
+        )
+        last_published_at = None
+        if "published_at" in rows and not rows.empty:
+            published = pd.to_datetime(rows["published_at"], errors="coerce", utc=True).dropna()
+            if not published.empty:
+                last_published_at = published.max().to_pydatetime()
+
+        coverage_status = getattr(stock, "filings_coverage", "amf_unverified")
+        if coverage_status == "ir_only":
+            status = "not covered (IR-only)"
+        elif coverage_status == "amf_unverified":
+            status = "not covered (AMF unverified)"
+        elif not counts:
+            status = "no filings"
+        else:
+            status = "covered"
+        report.append(
+            FilingTickerCoverage(
+                ticker=stock.ticker,
+                coverage_status=status,
+                filings_by_type=counts,
+                last_published_at=last_published_at,
+                note=getattr(stock, "reconciliation_note", None),
+            )
+        )
+    return report
+
+
 def news_coverage_report(
     news: pd.DataFrame,
     universe_tickers: Sequence[str],
@@ -492,14 +678,21 @@ def _source_names(value: object) -> set[str]:
 
 def normalize_company_name(name: str) -> str:
     """Normalize names only for conservative exact-match symbol resolution."""
+    name = re.sub(r"^l['’]\s*", "", name.strip(), count=1, flags=re.IGNORECASE)
     ascii_name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().casefold()
     words = re.findall(r"[a-z0-9]+", ascii_name)
     legal_suffixes = (
         ("societe", "en", "commandite", "par", "actions"),
         ("societe", "anonyme"),
         ("societe", "europeenne"),
+        ("societe", "par", "actions", "simplifiee"),
         ("limited", "liability", "company"),
         ("limited",),
+        ("sasu",),
+        ("s", "a", "s", "u"),
+        ("s", "a", "s"),
+        ("s", "e"),
+        ("s", "a"),
         ("ltd",),
         ("inc",),
         ("plc",),

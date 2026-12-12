@@ -1,41 +1,41 @@
-ticker,name,isin,sector,aliases,marketaux_symbol,exclude_patterns
-AC.PA,Accor,FR0000120404,Consumer Discretionary,,
-AI.PA,Air Liquide,FR0000120073,Industrials,,
-AIR.PA,Airbus,NL0000235190,Industrials,,AIR.PA
-MT.AS,ArcelorMittal,LU1598757687,Materials,,
-CS.PA,AXA,FR0000120628,Financials,,,
-BNP.PA,BNP Paribas,FR0000131104,Financials,,BNP.PA
-EN.PA,Bouygues,FR0000120503,Industrials,,EN.PA
-BVI.PA,Bureau Veritas,FR0006174348,Industrials,,BVI.PA
-CAP.PA,Capgemini,FR0000125338,Information Technology,,CAP.PA
-CA.PA,Carrefour,FR0000120172,Consumer Staples,,CA.PA
-ACA.PA,Credit Agricole,FR0000045072,Financials,,
-BN.PA,Danone,FR0000120644,Consumer Staples,,BN.PA
-DSY.PA,Dassault Systemes,FR0014003TT8,Information Technology,,
-FGR.PA,Eiffage,FR0000130452,Industrials,,FGR.PA
-ENGI.PA,Engie,FR0010208488,Utilities,,
-EL.PA,EssilorLuxottica,FR0000121667,Health Care,,EL.PA
-ERF.PA,Eurofins Scientific,FR0014000MR3,Health Care,,ERF.PA
-ENX.PA,Euronext,NL0006294274,Financials,,ENX.PA
-RMS.PA,Hermes,FR0000052292,Consumer Discretionary,,
-KER.PA,Kering,FR0000121485,Consumer Discretionary,,KER.PA
-OR.PA,L'Oreal,FR0000120321,Consumer Staples,,
-LR.PA,Legrand,FR0010307819,Industrials,,LR.PA
-MC.PA,LVMH,FR0000121014,Consumer Discretionary,LVMH|Louis Vuitton|Moet Hennessy,
-ML.PA,Michelin,FR001400AJ45,Consumer Discretionary,,ML.PA
-ORA.PA,Orange,FR0000133308,Communication Services,,ORA.PA
-RI.PA,Pernod Ricard,FR0000120693,Consumer Staples,,
-PUB.PA,Publicis Groupe,FR0000130577,Communication Services,,
-RNO.PA,Renault,FR0000131906,Consumer Discretionary,,
-SAF.PA,Safran,FR0000073272,Industrials,,
-SGO.PA,Saint-Gobain,FR0000125007,Industrials,,
-SAN.PA,Sanofi,FR0000120578,Health Care,Sanofi,
-SU.PA,Schneider Electric,FR0000121972,Industrials,,
-GLE.PA,Societe Generale,FR0000130809,Financials,,
-STLAP.PA,Stellantis,NL00150001Q9,Consumer Discretionary,,
-STMPA.PA,STMicroelectronics,NL0000226223,Information Technology,,
-HO.PA,Thales,FR0000121329,Industrials,,
-TTE.PA,TotalEnergies,FR0000120271,Energy,Total|TotalEnergies,,\btotal\s+(?:de|des|du|la|les|pour|en|sur)\b
-URW.PA,Unibail-Rodamco-Westfield,FR0013326246,Real Estate,,
-VIE.PA,Veolia,FR0000124141,Utilities,,
-DG.PA,Vinci,FR0000125486,Industrials,,
+ticker,name,isin,sector,aliases,marketaux_symbol,exclude_patterns,amf_issuer_name,filings_coverage,reconciliation_note,legal_name,legal_name_source
+AC.PA,Accor,FR0000120404,Consumer Discretionary,,,,ACCOR,amf_verified,Exact normalized issuer-name match on ISIN FR0000120404.
+AI.PA,Air Liquide,FR0000120073,Industrials,,,,L'AIR LIQUIDE,amf_verified,Exact normalized issuer-name match on ISIN FR0000120073.
+AIR.PA,Airbus,NL0000235190,Industrials,,AIR.PA,,,ir_only,"User-designated IR-only; only legacy or mismatched issuer names were returned: ['SES WORLD SKIES', 'EADS'].",,
+MT.AS,ArcelorMittal,LU1598757687,Materials,,,,,ir_only,User-designated IR-only; the AMF index returned no exact-ISIN records.,,
+CS.PA,AXA,FR0000120628,Financials,,,,AXA,amf_verified,Exact normalized issuer-name match on ISIN FR0000120628.
+BNP.PA,BNP Paribas,FR0000131104,Financials,,BNP.PA,,BNP PARIBAS,amf_verified,Exact normalized issuer-name match on ISIN FR0000131104.
+EN.PA,Bouygues,FR0000120503,Industrials,,EN.PA,,BOUYGUES,amf_verified,Exact normalized issuer-name match on ISIN FR0000120503.
+BVI.PA,Bureau Veritas,FR0006174348,Industrials,,BVI.PA,,BUREAU VERITAS,amf_verified,Exact normalized issuer-name match on ISIN FR0006174348.
+CAP.PA,Capgemini,FR0000125338,Information Technology,,CAP.PA,,CAPGEMINI,amf_verified,Exact normalized issuer-name match on ISIN FR0000125338.
+CA.PA,Carrefour,FR0000120172,Consumer Staples,,CA.PA,,CARREFOUR,amf_verified,Exact normalized issuer-name match on ISIN FR0000120172.
+ACA.PA,Credit Agricole,FR0000045072,Financials,,,,CREDIT AGRICOLE S.A.,amf_verified,Exact normalized issuer-name match on ISIN FR0000045072.
+BN.PA,Danone,FR0000120644,Consumer Staples,,BN.PA,,DANONE,amf_verified,Exact normalized issuer-name match on ISIN FR0000120644.
+DSY.PA,Dassault Systemes,FR0014003TT8,Information Technology,,,,DASSAULT SYSTEMES,amf_verified,Exact normalized issuer-name match on ISIN FR0014003TT8.
+FGR.PA,Eiffage,FR0000130452,Industrials,,FGR.PA,,EIFFAGE,amf_verified,Exact normalized issuer-name match on ISIN FR0000130452.
+ENGI.PA,Engie,FR0010208488,Utilities,,,,ENGIE,amf_verified,Exact normalized issuer-name match on ISIN FR0010208488.
+EL.PA,EssilorLuxottica,FR0000121667,Health Care,,EL.PA,,ESSILORLUXOTTICA,amf_verified,Exact normalized issuer-name match on ISIN FR0000121667.
+ERF.PA,Eurofins Scientific,FR0014000MR3,Health Care,,ERF.PA,,EUROFINS SCIENTIFIC SE,amf_verified,Exact normalized issuer-name match on ISIN FR0014000MR3.
+ENX.PA,Euronext,NL0006294274,Financials,,ENX.PA,,EURONEXT NV,amf_verified,Exact normalized issuer-name match on ISIN NL0006294274.
+RMS.PA,Hermes,FR0000052292,Consumer Discretionary,,,,HERMES INTERNATIONAL,amf_verified,"User-approved exact ISIN FR0000052292 after candidate review. Exact ISIN, consistent LEI 969500Y4IJGHJE2MTJ13, and normalized legal name match verified; evidence is recorded in legal_name_source.",HERMES INTERNATIONAL,"GLEIF https://api.gleif.org/api/v1/lei-records/969500Y4IJGHJE2MTJ13 (fetched 2026-12-12); Annuaire https://annuaire-entreprises.data.gouv.fr/entreprise/hermes-international-572076396 (fetched 2026-12-12)"
+KER.PA,Kering,FR0000121485,Consumer Discretionary,,KER.PA,,KERING,amf_verified,Exact normalized issuer-name match on ISIN FR0000121485.
+OR.PA,L'Oreal,FR0000120321,Consumer Staples,,,,L'OREAL,amf_verified,Exact normalized issuer-name match on ISIN FR0000120321.
+LR.PA,Legrand,FR0010307819,Industrials,,LR.PA,,LEGRAND,amf_verified,Exact normalized issuer-name match on ISIN FR0010307819.
+MC.PA,LVMH,FR0000121014,Consumer Discretionary,LVMH|Louis Vuitton|Moet Hennessy,,,LVMH MOET HENNESSY-LOUIS VUITTON,amf_verified,"User-approved exact ISIN FR0000121014 after candidate review. AMF issuer name matches after expanding LVMH and normalizing accents/punctuation.",,
+ML.PA,Michelin,FR001400AJ45,Consumer Discretionary,,ML.PA,,COMPAGNIE GENERALE DES ETABLISSEMENTS MICHELIN,amf_verified,"User-approved exact ISIN FR001400AJ45 after candidate review. Exact ISIN, consistent LEI 549300SOSI58J6VIW052, and normalized legal name match verified; legacy FR0000121261 records remain separate.",COMPAGNIE GENERALE DES ETABLISSEMENTS MICHELIN,"GLEIF https://api.gleif.org/api/v1/lei-records/549300SOSI58J6VIW052 (fetched 2026-12-12); Annuaire https://annuaire-entreprises.data.gouv.fr/entreprise/compagnie-generale-des-etablissements-michelin-cgem-855200887 (fetched 2026-12-12)"
+ORA.PA,Orange,FR0000133308,Communication Services,,ORA.PA,,ORANGE,amf_verified,Exact normalized issuer-name match on ISIN FR0000133308.
+RI.PA,Pernod Ricard,FR0000120693,Consumer Staples,,,,PERNOD RICARD,amf_verified,Exact normalized issuer-name match on ISIN FR0000120693.
+PUB.PA,Publicis Groupe,FR0000130577,Communication Services,,,,PUBLICIS GROUPE SA,amf_verified,Exact normalized issuer-name match on ISIN FR0000130577.
+RNO.PA,Renault,FR0000131906,Consumer Discretionary,,,,RENAULT,amf_verified,Exact normalized issuer-name match on ISIN FR0000131906.
+SAF.PA,Safran,FR0000073272,Industrials,,,,SAFRAN,amf_verified,Exact normalized issuer-name match on ISIN FR0000073272.
+SGO.PA,Saint-Gobain,FR0000125007,Industrials,,,,COMPAGNIE DE SAINT-GOBAIN,amf_verified,"User-approved exact ISIN FR0000125007 after candidate review. Exact ISIN, consistent LEI NFONVGN05Z0FMN5PEC35, and normalized legal name match verified; evidence is recorded in legal_name_source.",COMPAGNIE DE SAINT-GOBAIN,"GLEIF https://api.gleif.org/api/v1/lei-records/NFONVGN05Z0FMN5PEC35 (fetched 2026-12-12); Annuaire https://annuaire-entreprises.data.gouv.fr/entreprise/compagnie-de-saint-gobain-542039532 (fetched 2026-12-12)"
+SAN.PA,Sanofi,FR0000120578,Health Care,Sanofi,,,SANOFI,amf_verified,Exact normalized issuer-name match on ISIN FR0000120578.
+SU.PA,Schneider Electric,FR0000121972,Industrials,,,,SCHNEIDER ELECTRIC SE,amf_verified,Exact normalized issuer-name match on ISIN FR0000121972.
+GLE.PA,Societe Generale,FR0000130809,Financials,,,,SOCIETE GENERALE,amf_verified,Exact normalized issuer-name match on ISIN FR0000130809.
+STLAP.PA,Stellantis,NL00150001Q9,Consumer Discretionary,,,,,ir_only,User-designated IR-only; the AMF index returned no exact-ISIN records.,,
+STMPA.PA,STMicroelectronics,NL0000226223,Information Technology,,,,STMICROELECTRONICS NV,amf_verified,Exact normalized issuer-name match on ISIN NL0000226223.
+HO.PA,Thales,FR0000121329,Industrials,,,,THALES,amf_verified,Exact normalized issuer-name match on ISIN FR0000121329.
+TTE.PA,TotalEnergies,FR0000120271,Energy,Total|TotalEnergies,,\btotal\s+(?:de|des|du|la|les|pour|en|sur)\b,TOTALENERGIES SE,amf_verified,Exact normalized issuer-name match on ISIN FR0000120271.
+URW.PA,Unibail-Rodamco-Westfield,FR0013326246,Real Estate,,,,UNIBAIL-RODAMCO-WESTFIELD SE,amf_verified,Exact normalized issuer-name match on ISIN FR0013326246.
+VIE.PA,Veolia,FR0000124141,Utilities,,,,VEOLIA ENVIRONNEMENT,amf_verified,"User-approved exact ISIN FR0000124141 after candidate review. Exact ISIN, consistent LEI 969500LENY69X51OOT31, and normalized legal name match verified; evidence is recorded in legal_name_source.",VEOLIA ENVIRONNEMENT,"GLEIF https://api.gleif.org/api/v1/lei-records/969500LENY69X51OOT31 (fetched 2026-12-12); Annuaire https://annuaire-entreprises.data.gouv.fr/entreprise/veolia-environnement-ve-403210032 (fetched 2026-12-12)"
+DG.PA,Vinci,FR0000125486,Industrials,,,,VINCI,amf_verified,Exact normalized issuer-name match on ISIN FR0000125486.

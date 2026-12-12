@@ -147,3 +147,96 @@
 - Trade-offs: data gaps can make an observed change span multiple sessions, and
   exposure relationships are approximate. Candidate relevance is a retrieval
   heuristic only, not a causal explanation.
+
+## 012 - Info-Financiere as the canonical regulated-filings source
+- Context: BDIF RSS categories are useful notifications but do not expose
+  dedicated subscriptions for every filing class, and issuer identities must
+  be reconciled before records can be attributed to CAC 40 tickers.
+- Decision: use the Info-Financiere API for metadata search and full-record
+  retrieval, with BDIF RSS reserved for notifications. Join issuers by exact
+  ISIN and require an exact normalized issuer-name match before marking AMF
+  coverage verified. Keep `amf_verified`, `amf_unverified`, and `ir_only`
+  coverage explicit; ingest only verified issuers and show uncovered tickers
+  in validation output. Permit explicit `--approve ISIN` only after a candidate
+  exists and has been reviewed; record the approval in the reconciliation note.
+  The designated IR-only issuers are not eligible for this override.
+- Alternatives: use RSS as the filing archive, infer a match from ticker/name
+  similarity, or omit companies without AMF records from coverage reporting.
+- Trade-offs: conservative reconciliation leaves some issuers for manual review
+  or IR-only collection, and filing coverage is incomplete until those sources
+  are onboarded. The review CSV preserves candidate evidence without guessing.
+
+## 013 - Page-aware filing extraction with PyMuPDF
+- Context: PDF text extraction must preserve physical page citations, while
+  sampled table and multi-column layouts were not reliably reconstructed by
+  either tested extractor.
+- Decision: use PyMuPDF 1.x for page-level text and printed page labels, split
+  long pages into bounded chunks, and flag low-text pages without OCR or table
+  reconstruction. Keep XHTML/XBRL packages unchanged in raw storage and defer
+  their structured extraction to phase 3b.
+- Alternatives: use pypdf, add OCR/table extraction, or flatten each PDF into
+  one unpaginated text document.
+- Trade-offs: page-level chunks support citations but do not make tabular data
+  dependable; scanned PDFs remain low-text until a separately approved OCR
+  approach is designed.
+
+## 014 - Legal-name evidence for AMF reconciliation
+- Context: exact-ISIN AMF candidates for four issuers did not match their short
+  universe names, and fuzzy name matching was explicitly rejected.
+- Decision: record sourced legal names and source URLs in the universe; propose
+  AMF verification only when the current ISIN is exact, the AMF LEI is
+  consistent with the GLEIF entity, and the legal name matches after simple
+  normalization. Keep proposals pending until owner approval. Apply only the
+  explicitly approved LVMH mapping.
+- Alternatives: fuzzy name similarity, stripping arbitrary words, or marking
+  every exact-ISIN candidate verified.
+- Trade-offs: evidence is auditable and avoids speculative aliases, while the
+  four proposed coverage upgrades remain unapplied until reviewed.
+
+## 015 - Airbus IR access blocked; SEC integration deferred
+- Context: Airbus site terms prohibit extracting/reusing content without
+  authorization. SEC EDGAR was approved as a future source, but SEC API
+  documentation could not be retrieved in this environment and
+  `SEC_USER_AGENT` is not configured.
+- Decision: keep Airbus disabled with `terms_checked: false` and an
+  authorization-required note; do not fetch, poll, or ingest Airbus IR content
+  or link historical EADS/SES World Skies AMF records. Keep SEC company entries
+  disabled and defer the provider and endpoint configuration.
+- Alternatives: scrape issuer pages, use SEC HTML/Atom, or configure
+  undocumented JSON endpoints.
+- Trade-offs: no SEC ingestion is available yet; endpoint use can resume after
+  documented API behavior is verified with a compliant User-Agent.
+
+## 016 - Apply approved legal-name AMF mappings
+- Context: owner review approved the four exact-ISIN proposals for Hermès,
+  Michelin, Saint-Gobain, and Veolia, based on consistent AMF/GLEIF LEIs and
+  official legal-name evidence.
+- Decision: mark those four mappings `amf_verified` and record explicit
+  approval notes in the universe. Keep Michelin's historical
+  `FR0000121261` records separate from its current `FR001400AJ45` mapping.
+- Alternatives: leave all four unverified pending further review, or merge
+  historical records by company name.
+- Trade-offs: coverage now includes 37 AMF-verified issuers; this is an
+  explicit owner-approved exception to automatic short-name matching, not
+  fuzzy matching.
+
+## 017 - Continue filing ingestion when an attachment is missing
+- Context: a broad Info-Financiere ingest returned one HTTP 404 for an
+  attachment while valid filings for other issuers remained available.
+- Decision: retain the filing metadata with `extraction_status: pending`,
+  report the missing URL, and continue processing the batch. Other HTTP errors
+  and unexpected response schemas still fail loudly.
+- Alternatives: abort the whole batch, or silently omit the filing.
+- Trade-offs: the Parquet dataset can be partially extracted, but preserves
+  the metadata for coverage and retry on a later ingest.
+
+## 018 - Exclude filing availability notices and liquidity-contract reports
+- Context: broad title matching classified availability notices and
+  half-year liquidity-contract notices as financial reports during the 2026
+  bulk ingest.
+- Decision: exclude these title patterns from the supported v1 financial filing
+  types; preserve the original attachments in raw storage.
+- Alternatives: classify from the AMF subtype alone, or retain notices as
+  financial reports.
+- Trade-offs: fewer but more relevant normalized filings; metadata for these
+  notices is not included in the supported v1 Parquet corpus.

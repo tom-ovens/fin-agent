@@ -88,6 +88,20 @@ def test_load_universe_reads_optional_exclude_patterns(tmp_path):
     ]
 
 
+def test_load_universe_reads_optional_legal_name_and_source(tmp_path):
+    path = tmp_path / "cac40.csv"
+    rows = make_rows()
+    rows[0]["legal_name"] = "Example Company S.A."
+    rows[0]["legal_name_source"] = "https://example.test/record (fetched 2026-12-12)"
+    write_universe(path, rows, ["legal_name", "legal_name_source"])
+
+    stocks = load_universe(path)
+
+    assert stocks[0].legal_name == "Example Company S.A."
+    assert stocks[0].legal_name_source == "https://example.test/record (fetched 2026-12-12)"
+    assert stocks[1].legal_name is None
+
+
 def test_update_marketaux_symbols_preserves_universe_and_adds_column(tmp_path):
     path = tmp_path / "cac40.csv"
     write_universe(path, make_rows())

@@ -162,7 +162,7 @@ def test_explain_candidates_command_shows_move_and_match_reason(monkeypatch):
     assert "direct ticker match: TTE.PA" in result.output
 
 
-def test_validate_command_reports_invalid_dataset(monkeypatch):
+def test_validate_command_reports_invalid_dataset(monkeypatch, tmp_path):
     report = ValidationReport(
         issues=[
             {
@@ -179,6 +179,8 @@ def test_validate_command_reports_invalid_dataset(monkeypatch):
     )
     monkeypatch.setattr(cli, "read_prices", lambda path: pd.DataFrame())
     monkeypatch.setattr(cli, "validate_prices", lambda prices, tickers: report)
+    monkeypatch.setattr(cli, "FILINGS_PATH", tmp_path / "filings.parquet")
+    monkeypatch.setattr(cli, "FILING_CHUNKS_PATH", tmp_path / "filing_chunks.parquet")
 
     result = runner.invoke(cli.app, ["validate"])
 
@@ -707,6 +709,8 @@ def test_validate_command_runs_news_checks_when_news_file_exists(monkeypatch, tm
     monkeypatch.setattr(cli, "NEWS_PATH", news_path)
     monkeypatch.setattr(cli, "read_news", lambda path: pd.DataFrame())
     monkeypatch.setattr(cli, "validate_news", lambda news: invalid_news)
+    monkeypatch.setattr(cli, "FILINGS_PATH", tmp_path / "filings.parquet")
+    monkeypatch.setattr(cli, "FILING_CHUNKS_PATH", tmp_path / "filing_chunks.parquet")
 
     result = runner.invoke(cli.app, ["validate"])
 

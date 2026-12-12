@@ -1,0 +1,44 @@
+filings_sources:
+  - ticker: AIR.PA
+    company: Airbus
+    isin: NL0000235190
+    coverage: ir_only
+    source: issuer_ir
+    urls:
+      - https://www.airbus.com/en/investors/financial-results
+      - https://www.airbus.com/en/investors/annual-reports
+      - https://www.airbus.com/en/investors/upcoming-events-presentations
+    terms_checked: false
+    poll_interval_minutes: 10080
+    enabled: false
+    notes: >-
+      Authorization required before access. Do not fetch, poll, or ingest these pages.
+      Do not link legacy EADS or SES WORLD SKIES AMF records.
+  - ticker: STLAP.PA
+    company: Stellantis
+    isin: NL00150001Q9
+    coverage: ir_only
+    source: sec_edgar
+    cik: "1605484"
+    urls: []
+    terms_checked: true
+    poll_interval_minutes: 1440
+    enabled: false
+    notes: >-
+      SEC provider and endpoint configuration deferred at user request. SEC fair-access
+      policy was reviewed; configure documented JSON endpoints only after API docs are
+      accessible and SEC_USER_AGENT is present.
+  - ticker: MT.AS
+    company: ArcelorMittal
+    isin: LU1598757687
+    coverage: ir_only
+    source: sec_edgar
+    cik: "1243429"
+    urls: []
+    terms_checked: true
+    poll_interval_minutes: 1440
+    enabled: false
+    notes: >-
+      SEC provider and endpoint configuration deferred at user request. SEC fair-access
+      policy was reviewed; configure documented JSON endpoints only after API docs are
+      accessible and SEC_USER_AGENT is present.
