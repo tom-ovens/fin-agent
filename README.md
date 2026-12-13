@@ -170,7 +170,8 @@ npm install
 npm run dev
 ```
 
-Open `http://127.0.0.1:5173`. The backend listens only on
+Open `http://localhost:5173` (not `127.0.0.1:5173`); the backend only permits
+requests from this frontend origin. The backend listens only on
 `127.0.0.1:8000`. Dense and hybrid search use the existing cached pilot vectors;
 without enough coverage or `OPENAI_API_KEY`, the API falls back to BM25.
 

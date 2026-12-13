@@ -37,7 +37,9 @@ export default function App() {
       .catch((error: unknown) => {
         if (!active) return;
         setLoadError(
-          error instanceof Error ? error.message : "Unable to load companies.",
+          `Unable to load companies. Make sure the backend is running and open the frontend at http://localhost:5173. ${
+            error instanceof Error ? error.message : ""
+          }`,
         );
       });
     return () => {

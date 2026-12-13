@@ -13,7 +13,7 @@ web/
   tsconfig.json          Assemble les deux configurations TypeScript.
   tsconfig.app.json      Règles strictes pour le code React.
   tsconfig.node.json     Règles strictes pour vite.config.ts.
-  vite.config.ts         Configuration du serveur Vite sur le port 5173.
+  vite.config.ts         Serveur Vite sur localhost:5173 (origine autorisée).
   .env.example           Exemple pour VITE_API_BASE_URL.
   src/
     main.tsx             Démarre React et charge l'interface.

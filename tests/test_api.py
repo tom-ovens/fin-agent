@@ -114,6 +114,18 @@ def test_search_requires_ticker(tmp_path):
     assert response.status_code == 422
 
 
+def test_tickers_cors_allows_only_the_frontend_origin(tmp_path):
+    app = create_app(root=tmp_path, service=_fixture_service(tmp_path))
+    client = TestClient(app)
+
+    allowed = client.get("/tickers", headers={"Origin": "http://localhost:5173"})
+    disallowed = client.get("/tickers", headers={"Origin": "http://127.0.0.1:5173"})
+
+    assert allowed.status_code == 200
+    assert allowed.headers["access-control-allow-origin"] == "http://localhost:5173"
+    assert "access-control-allow-origin" not in disallowed.headers
+
+
 def test_bm25_filters_duplicate_aliases_and_pdf_anchor(tmp_path):
     app = create_app(root=tmp_path, service=_fixture_service(tmp_path))
     client = TestClient(app)
