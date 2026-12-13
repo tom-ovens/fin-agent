@@ -1,8 +1,16 @@
 import type {
   ChunkDetail,
+  EvalMetricsResponse,
+  EvalQuestion,
+  EvalQuestionDetail,
+  EvalQuestionsResponse,
+  EvalVariant,
+  NewQuestion,
   SearchMode,
   SearchResponse,
   TickerSummary,
+  Verdict,
+  VerdictInput,
 } from "./types";
 
 const API_BASE_URL =
@@ -53,4 +61,61 @@ export async function getChunk(chunkId: string): Promise<ChunkDetail> {
     `${API_BASE_URL}/chunks/${encodeURIComponent(chunkId)}`,
   );
   return readJson<ChunkDetail>(response);
+}
+
+export interface EvalFilters {
+  reviewed?: boolean;
+  emptyGold?: boolean;
+  type?: string;
+  language?: string;
+  failing?: boolean;
+  variant?: EvalVariant;
+}
+
+export async function getEvalQuestions(filters: EvalFilters): Promise<EvalQuestionsResponse> {
+  const params = new URLSearchParams();
+  if (filters.reviewed !== undefined) params.set("reviewed", String(filters.reviewed));
+  if (filters.emptyGold !== undefined) params.set("empty_gold", String(filters.emptyGold));
+  if (filters.type) params.set("type", filters.type);
+  if (filters.language) params.set("language", filters.language);
+  if (filters.failing) params.set("failing", "true");
+  if (filters.variant) params.set("variant", filters.variant);
+  return readJson<EvalQuestionsResponse>(await fetch(`${API_BASE_URL}/eval/questions?${params}`));
+}
+
+export async function getEvalQuestion(
+  id: string,
+  variants: EvalVariant[],
+): Promise<EvalQuestionDetail> {
+  const params = new URLSearchParams({ variants: variants.join(",") });
+  return readJson<EvalQuestionDetail>(
+    await fetch(`${API_BASE_URL}/eval/questions/${encodeURIComponent(id)}?${params}`),
+  );
+}
+
+export async function saveVerdict(verdict: VerdictInput): Promise<Verdict> {
+  return readJson<Verdict>(
+    await fetch(`${API_BASE_URL}/eval/verdicts`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(verdict),
+    }),
+  );
+}
+
+export async function createEvalQuestion(question: NewQuestion): Promise<EvalQuestion> {
+  return readJson<EvalQuestion>(
+    await fetch(`${API_BASE_URL}/eval/questions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(question),
+    }),
+  );
+}
+
+export async function getEvalMetrics(variants: EvalVariant[]): Promise<EvalMetricsResponse> {
+  const params = new URLSearchParams({ variants: variants.join(",") });
+  return readJson<EvalMetricsResponse>(
+    await fetch(`${API_BASE_URL}/eval/metrics?${params}`),
+  );
 }

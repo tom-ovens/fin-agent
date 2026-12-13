@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { getChunk, getTickers, search } from "./api/client";
+import EvaluationPage from "./EvaluationPage";
 import type {
   ChunkDetail,
   SearchMode,
@@ -16,6 +17,24 @@ interface FullTextState {
 }
 
 export default function App() {
+  const [page, setPage] = useState<"search" | "evaluation">("search");
+
+  return (
+    <>
+      <nav className="main-nav" aria-label="Main navigation">
+        <button type="button" aria-current={page === "search" ? "page" : undefined} onClick={() => setPage("search")}>
+          Search
+        </button>
+        <button type="button" aria-current={page === "evaluation" ? "page" : undefined} onClick={() => setPage("evaluation")}>
+          Evaluation
+        </button>
+      </nav>
+      {page === "search" ? <SearchPage /> : <EvaluationPage />}
+    </>
+  );
+}
+
+function SearchPage() {
   const [tickers, setTickers] = useState<TickerSummary[]>([]);
   const [selectedTicker, setSelectedTicker] = useState("");
   const [query, setQuery] = useState("");

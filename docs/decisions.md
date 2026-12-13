@@ -369,3 +369,23 @@
 - Alternatives: asking users to open local paths manually, or exposing a static
   directory. Trade-off: the endpoint requires the local backend, but avoids
   exposing arbitrary files and preserves the original indexed source URL.
+
+## 027 - Append-only evaluation review UI
+- Context: pilot labels are unreviewed and the small/full-corpus versus
+  large/541-text pilot comparison cannot select a model. Reviewers need the
+  actual passages and citations before changing effective labels.
+- Decision: add an Evaluation screen to the existing local React/FastAPI demo.
+  Keep the pilot file immutable; append verdict snapshots and user questions
+  to separate tracked JSONL files. The latest verdict for a question determines
+  its effective gold IDs, while all previous verdicts remain in the journal.
+  Display every passage belonging to a gold parent; reject the whole parent or
+  retain individual passages as explicit extra gold IDs.
+- Decision: use live BM25, dense and hybrid rankings with explicit filtered
+  vector coverage. Metrics and failing filters use cached query vectors only
+  and report unavailable questions; selecting a dense/hybrid variant for an
+  individual question may create its missing query vector. Never create corpus
+  embeddings during review. Use the inclusive Paris calendar day for cutoffs.
+- Alternatives: edit pilot labels in place, run batch embeddings automatically,
+  or add an evaluation service/database. Trade-offs: JSONL is transparent and
+  preserves history, but the local UI is not a multi-user database; metrics can
+  take minutes and variants with missing vectors cannot be fairly compared.

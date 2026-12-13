@@ -61,3 +61,109 @@ export interface ChunkDetail {
   source_link: string;
   also_in: Alias[];
 }
+
+export type EvalVariant =
+  | "bm25"
+  | "dense_small"
+  | "hybrid_small"
+  | "dense_large"
+  | "hybrid_large";
+
+export type VerdictName =
+  | "gold OK"
+  | "gold wrong"
+  | "other passage also valid"
+  | "question unclear"
+  | "system failure";
+
+export interface VerdictInput {
+  question_id: string;
+  verdict: VerdictName;
+  notes: string;
+  accepted_extra_gold_ids: string[];
+  rejected_gold_ids: string[];
+  reviewer: string;
+}
+
+export interface Verdict extends VerdictInput {
+  timestamp: string;
+}
+
+export interface EvalQuestion {
+  id: string;
+  question: string;
+  type: string;
+  language: string;
+  ticker: string;
+  doc_type: string | null;
+  as_of_date: string | null;
+  answerable: boolean;
+  original_gold_ids: string[];
+  gold_chunk_ids: string[];
+  reviewed: boolean;
+  latest_verdict: Verdict | null;
+}
+
+export interface NewQuestion {
+  question: string;
+  type: string;
+  language: string;
+  ticker: string;
+  doc_type: string | null;
+  as_of_date: string | null;
+  answerable: boolean;
+  gold_chunk_ids: string[];
+}
+
+export interface EvalQuestionsResponse {
+  questions: EvalQuestion[];
+  total: number;
+  reviewed: number;
+  unavailable_for_filter: string[];
+}
+
+export interface EvalResult extends SearchResult {
+  gold_hit: boolean;
+  equivalent_reason: string | null;
+}
+
+export interface VariantResult {
+  variant: EvalVariant;
+  model_id: string | null;
+  filtered_chunks: number;
+  vectorized_chunks: number | null;
+  available: boolean;
+  warnings: string[];
+  results: EvalResult[];
+}
+
+export interface EvalQuestionDetail {
+  question: EvalQuestion;
+  gold: ChunkDetail[];
+  missing_gold_ids: string[];
+  variants: VariantResult[];
+}
+
+export interface MetricValues {
+  n: number;
+  hit1: number | null;
+  recall5: number | null;
+  recall10: number | null;
+  mrr: number | null;
+}
+
+export interface VariantMetrics {
+  variant: EvalVariant;
+  overall: MetricValues;
+  by_type: Record<string, MetricValues>;
+  by_language: Record<string, MetricValues>;
+  unavailable_question_ids: string[];
+  missing_gold_question_ids: string[];
+  filtered_chunks: number;
+  vectorized_chunks: number | null;
+}
+
+export interface EvalMetricsResponse {
+  notice: string;
+  variants: VariantMetrics[];
+}

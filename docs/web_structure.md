@@ -1,6 +1,6 @@
 # Structure du frontend `web/`
 
-Ce dossier contient l'interface TypeScript du premier écran de recherche.
+Ce dossier contient les écrans de recherche et de révision de l'évaluation.
 Il n'exécute pas le backend Python et ne contient aucune clé API.
 
 ## Fichiers principaux
@@ -10,19 +10,23 @@ web/
   index.html             Point d'entrée HTML charge src/main.tsx.
   package.json           Commandes npm et dépendances React/Vite.
   package-lock.json      Versions exactes installées.
-  tsconfig.json          Assemble les deux configurations TypeScript.
+  tsconfig.json          Configuration utilisée par « tsc --noEmit » (code React).
   tsconfig.app.json      Règles strictes pour le code React.
   tsconfig.node.json     Règles strictes pour vite.config.ts.
   vite.config.ts         Serveur Vite sur localhost:5173 (origine autorisée).
   .env.example           Exemple pour VITE_API_BASE_URL.
   src/
     main.tsx             Démarre React et charge l'interface.
-    App.tsx              Écran, formulaire, chargement et cartes de résultats.
+    App.tsx              Navigation principale et écran de recherche.
+    EvaluationPage.tsx   Liste des questions, comparaison et formulaire de verdict.
+    GoldSearch.tsx       Recherche de passages à proposer comme réponses valides.
+    NewEvalQuestion.tsx  Formulaire de création d'une question personnelle.
+    EvalMetrics.tsx      Calcul et affichage des métriques provisoires.
     styles.css           Tout le style CSS simple.
     vite-env.d.ts        Types fournis par Vite.
     api/
       types.ts           Types TypeScript correspondant aux réponses FastAPI.
-      client.ts         Fonctions qui appelent /tickers, /search et /chunks.
+      client.ts          Fonctions HTTP vers le backend, dont /eval.
 ```
 
 ## Flux d'une recherche
@@ -35,6 +39,23 @@ web/
 6. `App.tsx` affiche les cartes ou les états loading/empty/error.
 7. « Show full text » appelle `getChunk()`.
 8. « Open source document » ouvre `source_link` dans un nouvel onglet.
+
+## Réviser une question
+
+1. `EvaluationPage.tsx` charge la liste et les résultats de la question choisie.
+2. `GoldSearch.tsx` permet de rechercher un passage supplémentaire avec BM25.
+3. Le formulaire envoie le verdict au backend : il ajoute une ligne au journal
+   sans modifier les labels initiaux. Les cases restent modifiables ensuite.
+   Un identifiant gold peut regrouper plusieurs passages : rejeter cet
+   identifiant rejette le groupe, et on peut ensuite accepter un passage précis.
+4. `NewEvalQuestion.tsx` crée une question dans un fichier séparé.
+5. `EvalMetrics.tsx` affiche les métriques par type et langue. Les calculs de
+   groupe utilisent uniquement les vecteurs de questions déjà en cache.
+
+Une variante dense/hybride sélectionnée pour une question peut créer un seul
+vecteur de question payant par modèle s'il n'est pas déjà en cache. Aucun
+vecteur du corpus n'est créé. Les métriques restent provisoires : les modèles
+ne couvrent pas les mêmes passages.
 
 ## Modifier l'URL du backend
 
