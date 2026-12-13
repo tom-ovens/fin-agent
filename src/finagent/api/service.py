@@ -1,0 +1,427 @@
+"""Read-only service that adapts the existing retrieval package to the demo API."""
+
+import hashlib
+import json
+import os
+from datetime import date
+from pathlib import Path
+
+import pandas as pd
+
+from finagent.api.models import (
+    Alias,
+    ChunkDetail,
+    HealthResponse,
+    SearchMode,
+    SearchResponse,
+    SearchResult,
+    TickerSummary,
+)
+from finagent.retrieval.embeddings import (
+    SMALL_MODEL,
+    EmbeddingCache,
+    OpenAIEmbeddingProvider,
+)
+from finagent.retrieval.search import (
+    bm25_search,
+    dense_search,
+    prefilter_chunks,
+    reciprocal_rank_fusion,
+)
+from finagent.retrieval.storage import read_chunk_embeddings, read_retrieval_chunks
+from finagent.universe import load_universe
+
+
+class RetrievalService:
+    def __init__(
+        self,
+        *,
+        root: Path,
+        chunks: pd.DataFrame | None = None,
+        embeddings: pd.DataFrame | None = None,
+    ) -> None:
+        self.root = root
+        self.chunks_path = root / "data/parquet/retrieval_chunks.parquet"
+        self.sources_path = root / "data/parquet/chunk_sources.parquet"
+        self.embeddings_path = root / "data/parquet/chunk_embeddings.parquet"
+        self.filing_metadata_path = root / "data/parquet/filings.parquet"
+
+        self.chunks = (
+            chunks
+            if chunks is not None
+            else (
+                read_retrieval_chunks(self.chunks_path)
+                if self.chunks_path.is_file()
+                else pd.DataFrame()
+            )
+        )
+        self.sources = (
+            pd.read_parquet(self.sources_path) if self.sources_path.is_file() else pd.DataFrame()
+        )
+        self.embeddings = (
+            embeddings
+            if embeddings is not None
+            else (
+                read_chunk_embeddings(self.embeddings_path)
+                if self.embeddings_path.is_file()
+                else pd.DataFrame()
+            )
+        )
+        self.filings = (
+            pd.read_parquet(self.filing_metadata_path)
+            if self.filing_metadata_path.is_file()
+            else pd.DataFrame()
+        )
+        self.stocks = {stock.ticker: stock for stock in load_universe()}
+
+    def health(self) -> HealthResponse:
+        return HealthResponse(
+            status="ok",
+            chunk_count=len(self.chunks),
+            ticker_count=len(set(self.chunks["ticker"].dropna().astype(str)))
+            if not self.chunks.empty
+            else 0,
+            vectorized_passages=len(
+                set(self.embeddings["chunk_content_hash"].astype(str))
+                & set(self.chunks["chunk_content_hash"].astype(str))
+            )
+            if not self.embeddings.empty and not self.chunks.empty
+            else 0,
+        )
+
+    def tickers(self) -> list[TickerSummary]:
+        summaries: list[TickerSummary] = []
+        if self.chunks.empty:
+            return summaries
+        universe_names = {ticker: stock.name for ticker, stock in self.stocks.items()}
+        for ticker in sorted(self.chunks["ticker"].dropna().astype(str).unique()):
+            selected = self.chunks.loc[self.chunks["ticker"].astype(str).eq(ticker)]
+            doc_types = sorted(selected["doc_type"].dropna().astype(str).unique())
+            source_records = set()
+            if not self.sources.empty:
+                source_records = set(
+                    self.sources.loc[
+                        self.sources["ticker"].astype(str).eq(ticker),
+                        "source_record_id",
+                    ]
+                    .dropna()
+                    .astype(str)
+                )
+            summaries.append(
+                TickerSummary(
+                    ticker=ticker,
+                    company_name=universe_names.get(ticker),
+                    document_count=len(source_records),
+                    passage_count=len(selected),
+                    document_types=doc_types,
+                )
+            )
+        return summaries
+
+    def vector_status(self) -> tuple[int, int]:
+        if self.embeddings.empty or self.chunks.empty:
+            return 0, 0
+        chunk_hashes = set(self.chunks["chunk_content_hash"].astype(str))
+        vector_hashes = set(self.embeddings["chunk_content_hash"].astype(str))
+        covered_hashes = chunk_hashes & vector_hashes
+        passages = int(self.chunks["chunk_content_hash"].astype(str).isin(covered_hashes).sum())
+        tickers = set(
+            self.chunks.loc[
+                self.chunks["chunk_content_hash"].astype(str).isin(covered_hashes),
+                "ticker",
+            ]
+            .dropna()
+            .astype(str)
+        )
+        return len(tickers), passages
+
+    def search(
+        self,
+        *,
+        query: str,
+        ticker: str,
+        doc_type: str | None,
+        as_of: date | None,
+        mode: SearchMode,
+        k: int,
+    ) -> SearchResponse:
+        ticker = ticker.strip().upper()
+        requested_mode = mode
+        warnings: list[str] = []
+        selected = prefilter_chunks(
+            self.chunks,
+            ticker=ticker,
+            doc_type=doc_type,
+            as_of=as_of,
+            include_untagged=False,
+        )
+
+        bm25_results = bm25_search(selected, query, limit=k)
+        if mode == "bm25":
+            ranked = bm25_results
+        else:
+            vectorized_tickers, vectorized_passages = self.vector_status()
+            ticker_has_vectors = (
+                ticker
+                in set(
+                    self.chunks.loc[
+                        self.chunks["chunk_content_hash"]
+                        .astype(str)
+                        .isin(set(self.embeddings["chunk_content_hash"].astype(str))),
+                        "ticker",
+                    ]
+                    .dropna()
+                    .astype(str)
+                )
+                if not self.embeddings.empty
+                else False
+            )
+            if not os.environ.get("OPENAI_API_KEY"):
+                mode = "bm25"
+                warnings.append(
+                    "Dense vectors are not available for this query because OPENAI_API_KEY is missing; fallback to BM25."
+                )
+                ranked = bm25_results
+            elif not ticker_has_vectors:
+                mode = "bm25"
+                warnings.append(f"No cached vectors cover ticker {ticker}; fallback to BM25.")
+                ranked = bm25_results
+            else:
+                query_vector = self._get_cached_or_new_query_vector(query)
+                if query_vector is None:
+                    mode = "bm25"
+                    warnings.append("The query embedding could not be obtained; fallback to BM25.")
+                    ranked = bm25_results
+                else:
+                    embeddings = self.embeddings.loc[self.embeddings["model_id"].eq(SMALL_MODEL)]
+                    dense_results = dense_search(
+                        selected,
+                        embeddings,
+                        query_vector,
+                        limit=k,
+                    )
+                    ranked = (
+                        dense_results
+                        if requested_mode == "dense"
+                        else reciprocal_rank_fusion(
+                            bm25_results,
+                            dense_results,
+                            k=60,
+                            limit=k,
+                        )
+                    )
+
+        vectorized_tickers, vectorized_passages = self.vector_status()
+        collapsed = self._collapse_exact_duplicates(ranked)
+        results = [self._to_search_result(result) for result in collapsed[:k]]
+        return SearchResponse(
+            query=query,
+            ticker=ticker,
+            mode=mode,
+            requested_mode=requested_mode,
+            warnings=warnings,
+            vectorized_tickers=vectorized_tickers,
+            vectorized_passages=vectorized_passages,
+            results=results,
+        )
+
+    def chunk_detail(self, chunk_id: str) -> ChunkDetail | None:
+        rows = (
+            self.chunks.loc[self.chunks["chunk_id"].astype(str).eq(chunk_id)]
+            if not self.chunks.empty
+            else pd.DataFrame()
+        )
+        if rows.empty:
+            rows = self._rows_for_doc_id(chunk_id)
+        if rows.empty:
+            return None
+        row = rows.iloc[0]
+        doc_id = chunk_id
+        return ChunkDetail(
+            chunk_id=str(row["chunk_id"]),
+            doc_id=doc_id,
+            ticker=_string(row["ticker"]) or "",
+            doc_type=_string(row["doc_type"]) or "",
+            source_type=_string(row["source_type"]) or "",
+            title=self._title_for(row),
+            published_at=_datetime(row["published_at"]),
+            page_number=_int(row["page_number"]),
+            section=_string(row["page_label"]) or _string(row["source_locator"]),
+            language=_string(row["language"]) or "unknown",
+            text=str(row["text"]),
+            source_url=_string(row["source_url"]) or "",
+            source_link=self._source_link(row),
+            also_in=self._aliases_for_row(row),
+        )
+
+    def _get_cached_or_new_query_vector(self, query: str) -> list[float] | None:
+        cache = EmbeddingCache(self.root / "data/cache/embeddings")
+        query_hash = hashlib.sha256(query.strip().encode("utf-8")).hexdigest()
+        vector = cache.get(SMALL_MODEL, query_hash)
+        if vector is not None:
+            cache.close()
+            return vector
+        try:
+            provider = OpenAIEmbeddingProvider()
+            vectors, prompt_tokens = provider.embed(SMALL_MODEL, [query])
+            if not vectors:
+                cache.close()
+                return None
+            vector = vectors[0]
+            cache.put(SMALL_MODEL, query_hash, vector)
+            cache.record_usage(SMALL_MODEL, prompt_tokens)
+            cache.commit()
+            cache.close()
+            return vector
+        except RuntimeError:
+            cache.close()
+            return None
+
+    def _collapse_exact_duplicates(
+        self,
+        ranked: list[dict[str, object]],
+    ) -> list[dict[str, object]]:
+        collapsed: list[dict[str, object]] = []
+        seen: set[str] = set()
+        for result in ranked:
+            doc_id = str(result["doc_id"])
+            rows = self._rows_for_doc_id(doc_id)
+            if rows.empty:
+                continue
+            hash_value = str(rows.iloc[0]["chunk_content_hash"])
+            if hash_value in seen:
+                continue
+            seen.add(hash_value)
+            collapsed.append(result)
+        return collapsed
+
+    def _rows_for_doc_id(self, doc_id: str) -> pd.DataFrame:
+        if self.chunks.empty:
+            return pd.DataFrame()
+        return self.chunks.loc[
+            self.chunks["parent_chunk_ids"].map(lambda value: doc_id in _parse_parents(value))
+        ]
+
+    def _aliases_for_row(self, row: object) -> list[Alias]:
+        aliases: dict[tuple[str, str], Alias] = {}
+        hash_value = str(row["chunk_content_hash"])
+        hash_rows = self.chunks.loc[self.chunks["chunk_content_hash"].astype(str).eq(hash_value)]
+        for hash_row in hash_rows.itertuples(index=False):
+            parent_ids = _parse_parents(hash_row.parent_chunk_ids)
+            if not parent_ids:
+                continue
+            filing_id = parent_ids[0].split("#p", 1)[0]
+            source_url = str(hash_row.source_url or "")
+            key = (filing_id, source_url)
+            aliases[key] = Alias(filing_id=filing_id, source_url=source_url)
+        if not aliases:
+            filing_id = str(row["source_locator"]).split("#", 1)[0]
+            aliases[(filing_id, str(row["source_url"]))] = Alias(
+                filing_id=filing_id,
+                source_url=str(row["source_url"]),
+            )
+        return list(aliases.values())
+
+    def _title_for(self, row: object) -> str | None:
+        if not self.filings.empty:
+            filing_id = str(row["source_locator"]).split("#", 1)[0]
+            match = self.filings.loc[self.filings["filing_id"].astype(str).eq(filing_id)]
+            if not match.empty:
+                title = _string(match.iloc[0]["title"])
+                if title:
+                    return title
+        source = _string(row["source_url"]) or ""
+        if source:
+            return source.rsplit("/", 1)[-1].split("?")[0]
+        return None
+
+    def _source_link(self, row: object) -> str:
+        source_url = str(row["source_url"] or "")
+        page = _int(row["page_number"])
+        if page is not None and source_url.lower().split("?")[0].endswith(".pdf"):
+            return f"{source_url}#page={page}"
+        return source_url
+
+    def _to_search_result(self, result: dict[str, object]) -> SearchResult:
+        doc_id = str(result["doc_id"])
+        rows = self._rows_for_doc_id(doc_id)
+        if rows.empty:
+            row = result
+        else:
+            row = rows.iloc[0]
+        parent_row = dict(row) if isinstance(row, dict) else row
+        chunk_id = str(
+            parent_row["chunk_id"]
+            if "chunk_id" in parent_row
+            else result.get("chunk_id", result["doc_id"])
+        )
+        aliases = self._aliases_for_row(row)
+        text = str(row["text"] if "text" in row else result["text"])
+        return SearchResult(
+            chunk_id=chunk_id,
+            doc_id=doc_id,
+            ticker=_string(row["ticker"]) or "",
+            doc_type=_string(row["doc_type"]) or "",
+            source_type=_string(row["source_type"]) or "",
+            title=self._title_for(row),
+            published_at=_datetime(row["published_at"]),
+            page_number=_int(row["page_number"]),
+            section=_string(row["page_label"]) or _string(row["source_locator"]),
+            language=_string(row["language"]) or "unknown",
+            score=float(result["score"]),
+            bm25_rank=_int(result.get("bm25_rank")),
+            dense_rank=_int(result.get("dense_rank")),
+            snippet=text[:400],
+            has_full_text=bool(text),
+            source_url=_string(row["source_url"]) or "",
+            source_link=self._source_link(row),
+            also_in=[alias for alias in aliases if alias.filing_id != doc_id.split("#p", 1)[0]],
+        )
+
+
+def _parse_parents(value: object) -> list[str]:
+    if isinstance(value, list):
+        return [str(item) for item in value]
+    if isinstance(value, tuple):
+        return [str(item) for item in value]
+    if hasattr(value, "tolist"):
+        converted = value.tolist()
+        if isinstance(converted, list):
+            return [str(item) for item in converted]
+    if isinstance(value, str):
+        try:
+            converted = json.loads(value)
+            if isinstance(converted, list):
+                return [str(item) for item in converted]
+        except json.JSONDecodeError:
+            pass
+    return []
+
+
+def _string(value: object) -> str | None:
+    if value is None or pd.isna(value):
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _int(value: object) -> int | None:
+    if value is None or pd.isna(value):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _datetime(value: object):
+    if value is None or pd.isna(value):
+        return None
+    if hasattr(value, "to_pydatetime"):
+        return value.to_pydatetime()
+    if isinstance(value, str):
+        try:
+            return pd.Timestamp(value).to_pydatetime()
+        except (TypeError, ValueError):
+            return None
+    return None

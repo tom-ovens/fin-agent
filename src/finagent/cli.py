@@ -529,6 +529,25 @@ def _echo_move(move: MarketMove, *, z_threshold: float | None = None) -> None:
     )
 
 
+@app.command("serve")
+def serve_demo(
+    port: Annotated[
+        int,
+        typer.Option("--port", min=1, max=65535, help="Local HTTP port."),
+    ] = 8000,
+) -> None:
+    """Serve the read-only FastAPI search demo on loopback only."""
+    import uvicorn
+
+    uvicorn.run(
+        "finagent.api.app:app",
+        host="127.0.0.1",
+        port=port,
+        reload=False,
+        log_level="info",
+    )
+
+
 @app.command("index-chunks")
 def index_chunks() -> None:
     """Build or incrementally update retrieval chunks and source aliases."""

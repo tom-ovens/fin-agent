@@ -8,5 +8,7 @@ data/raw/
 data/state/
 data/parquet/
 data/cache/embeddings/
+web/node_modules/
+web/dist/
 *.duckdb
 .DS_Store

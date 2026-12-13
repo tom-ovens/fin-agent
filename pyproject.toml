@@ -20,6 +20,8 @@ dependencies = [
     "feedparser>=6.0.14",
     "pymupdf>=1.26,<2",
     "arelle-release==2.48.1",
+    "fastapi>=0.168.0",
+    "uvicorn>=0.56.0",
 ]
 
 [project.scripts]
