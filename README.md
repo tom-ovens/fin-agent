@@ -177,23 +177,31 @@ without enough coverage or `OPENAI_API_KEY`, the API falls back to BM25.
 Local PDF sources open through the backend; local ESEF archives download instead
 and need to be opened separately. External source links depend on their publisher.
 
-Select **Evaluation** to review pilot questions or add your own. Review the
-gold passages and source documents independently of search methods, mark
-invalid or additional gold passages, then save a verdict with your reviewer
-name. Comparing up to three live variants is optional and runs only when
-requested. Verdicts and user questions are appended to
-`data/eval/review_verdicts.jsonl` and `data/eval/user_questions.jsonl`;
-`pilot_questions.jsonl` is never edited. These files are tracked, so inspect
-your reviews before committing. A pilot gold ID can group multiple passages:
-rejecting it rejects the group, and individual passages can be accepted as
-extra gold instead.
+Select **Evaluation**, choose a question and build a pool. The default pool
+combines up to 10 results each from BM25, dense small and hybrid small with
+legacy proposals. It uses cached query and corpus vectors only, without paid
+calls. Missing vectors and coverage are shown in the pool controls. Review
+each passage blind using **Yes**, **Partial**, **No** or **Wrong scope**,
+and open the full source to check it. Search more can add a manual passage.
+Undo appends an unjudged record; it never deletes a prior judgment.
 
-The Metrics tab is provisional: labels may be unreviewed and the vector
-coverage differs between models. Metrics and failing filters use cached query
-vectors only and list unavailable questions; calculations can take minutes.
-Running a dense/hybrid variant for one question can make a paid query
-embedding call if its vector is not cached. No corpus embeddings are created.
-The as-of date includes the whole Europe/Paris calendar day.
+Frozen pool snapshots and judgments are appended to
+`data/eval/pools.jsonl` and `data/eval/relevance_judgments.jsonl`. Question
+flags and user questions remain in `data/eval/review_verdicts.jsonl` and
+`data/eval/user_questions.jsonl`; `pilot_questions.jsonl` is never edited.
+These journals are tracked, so inspect them before committing.
+
+Pooled metrics are provisional and use the latest frozen pool for each
+question. Unjudged passages are reported separately and treated as
+nonrelevant only in the displayed lower-bound numerator. Recall is relative
+to judged relevant passages in the pool, not a bound on true corpus recall;
+pool selection can bias results. Recall and nDCG exclude questions without
+known relevant passages and show their own sample count. Repeated content
+within a ranking counts once at its best original rank; precision uses the
+requested cutoff as its denominator. Cutoffs beyond the saved pool depth are
+not calculated; MRR is limited to that depth. The old gold-based
+metrics remain separately labeled legacy. The as-of date includes the whole
+Europe/Paris calendar day.
 If the question list reports that the evaluation API is missing, stop the old
 backend with Ctrl+C and restart `uv run finagent serve` from the project root.
 

@@ -6,7 +6,25 @@ The UI exists to review retrieval labels and failures, compare variants, and
 approve equivalent gold passages. It is not a production retrieval interface
 and must not decide labels automatically.
 
-## Phase 5-2 implementation status
+## Phase 5-3 implementation status
+
+- [x] Build and extend frozen, content-hash-deduplicated pools with per-variant
+  ranks, scores, depth and vector coverage; preserve source aliases.
+- [x] Blind one-at-a-time relevance judgments, notes, reviewer, keyboard
+  shortcuts, skip, undo, progress and manual passage search.
+- [x] Append-only judgments and pool snapshots; question-level flags remain
+  separate. Pilot labels are candidates, never automatically judged relevant.
+- [x] Strict and lenient pooled metrics, separate unjudged counts, coverage,
+  grouped sample sizes and an abstention inspection with no threshold.
+- [x] Legacy gold metrics remain separately labeled.
+- [ ] Full journal history UI; individual saved snapshots remain on disk.
+- [ ] Advanced comparison and detailed legacy gold editing were replaced by
+  blinded pooled review. Equivalence categories remain a human decision.
+
+Pool recall is relative to the judged relevant pool and is not necessarily a
+lower bound on corpus recall. Unjudged passages are not known to be irrelevant.
+
+## Phase 5-2 historical implementation status
 
 - [x] Question metadata, current and original gold passages, full text, source
   links, PDF page anchors where available, and duplicate aliases.

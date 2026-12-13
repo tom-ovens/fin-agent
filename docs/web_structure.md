@@ -18,10 +18,12 @@ web/
   src/
     main.tsx             Démarre React et charge l'interface.
     App.tsx              Navigation principale et écran de recherche.
-    EvaluationPage.tsx   Liste des questions, comparaison et formulaire de verdict.
+    EvaluationPage.tsx   Navigation entre les écrans d'évaluation.
+    PoolReview.tsx       Choix de question, construction du pool et jugement aveugle.
+    PoolMetrics.tsx      Tableaux de métriques calculées sur les pools figés.
     GoldSearch.tsx       Recherche de passages à proposer comme réponses valides.
     NewEvalQuestion.tsx  Formulaire de création d'une question personnelle.
-    EvalMetrics.tsx      Calcul et affichage des métriques provisoires.
+    EvalMetrics.tsx      Affichage des anciennes métriques gold (« legacy »).
     styles.css           Tout le style CSS simple.
     vite-env.d.ts        Types fournis par Vite.
     api/
@@ -42,21 +44,19 @@ web/
 
 ## Réviser une question
 
-1. `EvaluationPage.tsx` charge la liste et les passages gold de la question,
-   sans lancer de recherche. La comparaison des méthodes est facultative.
-2. `GoldSearch.tsx` permet de rechercher un passage supplémentaire avec BM25.
-3. Le formulaire envoie le verdict au backend : il ajoute une ligne au journal
-   sans modifier les labels initiaux. Les cases restent modifiables ensuite.
-   Un identifiant gold peut regrouper plusieurs passages : rejeter cet
-   identifiant rejette le groupe, et on peut ensuite accepter un passage précis.
-4. `NewEvalQuestion.tsx` crée une question dans un fichier séparé.
-5. `EvalMetrics.tsx` affiche les métriques par type et langue. Les calculs de
-   groupe utilisent uniquement les vecteurs de questions déjà en cache.
-
-Une variante dense/hybride lancée pour une question peut créer un seul
-vecteur de question payant par modèle s'il n'est pas déjà en cache. Aucun
-vecteur du corpus n'est créé. Les métriques restent provisoires : les modèles
-ne couvrent pas les mêmes passages.
+1. `EvaluationPage.tsx` affiche les onglets et charge les entreprises.
+2. `PoolReview.tsx` liste les questions et demande au backend de construire un
+   pool figé. Les méthodes ne sont visibles que dans les réglages, pas sur la
+   carte à juger. Les vecteurs de question et de corpus doivent déjà être en
+   cache : aucun appel payant n'est lancé pour le pool.
+3. Le backend envoie un passage à la fois. Les boutons 1 à 4 enregistrent un
+   jugement ; « Undo last » ajoute une ligne qui annule le dernier jugement.
+   « Search more » recherche et ajoute un passage manuel au pool.
+4. `PoolMetrics.tsx` affiche les résultats stricts et tolérants, les passages
+   non jugés et la couverture de chaque variante. Le rappel porte sur les
+   passages pertinents jugés du pool, pas sur tout le corpus.
+5. `NewEvalQuestion.tsx` crée une question ; `GoldSearch.tsx` sert à ce
+   formulaire historique. `EvalMetrics.tsx` garde les anciennes métriques gold.
 
 ## Modifier l'URL du backend
 
