@@ -16,10 +16,7 @@ def parse_as_of(as_of: date) -> datetime:
     """Return the inclusive end of one Europe/Paris calendar day."""
 
     paris = ZoneInfo("Europe/Paris")
-    if as_of.month == 12:
-        next_start = datetime(as_of.year + 1, 1, 1, tzinfo=paris)
-    else:
-        next_start = datetime(as_of.year, as_of.month + 1, 1, tzinfo=paris)
+    next_start = datetime.combine(as_of + timedelta(days=1), datetime.min.time(), tzinfo=paris)
     return next_start - timedelta(microseconds=1)
 
 

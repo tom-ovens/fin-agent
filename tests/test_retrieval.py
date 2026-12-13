@@ -79,10 +79,25 @@ def test_retrieval_upsert_is_idempotent_and_removes_stale_alias(tmp_path):
 
 def test_as_of_is_end_of_europe_paris_day():
     cutoff = parse_as_of(date(2026, 1, 1))
-    assert cutoff.isoformat().startswith("2026-01-31")
+    assert cutoff.isoformat().startswith("2026-01-01")
     assert cutoff.hour == 23
     assert cutoff.minute == 59
     assert cutoff.tzinfo.key == "Europe/Paris"
+
+
+def test_as_of_filters_at_paris_midnight_across_daylight_saving():
+    chunks = pd.DataFrame(
+        [
+            {"published_at": "2026-03-29T21:59:59Z"},
+            {"published_at": "2026-03-29T22:00:00Z"},
+            {"published_at": "2026-10-25T22:59:59Z"},
+            {"published_at": "2026-10-25T23:00:00Z"},
+        ]
+    )
+    spring = prefilter_chunks(chunks, as_of=date(2026, 3, 29))
+    autumn = prefilter_chunks(chunks, as_of=date(2026, 10, 25))
+    assert spring.index.tolist() == [0]
+    assert autumn.index.tolist() == [0, 1, 2]
 
 
 def test_filters_apply_before_ranking():
