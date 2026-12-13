@@ -5,6 +5,8 @@ import json
 import os
 from datetime import date
 from pathlib import Path
+from urllib.parse import quote, urlsplit
+from urllib.request import url2pathname
 
 import pandas as pd
 
@@ -254,6 +256,28 @@ class RetrievalService:
             also_in=self._aliases_for_row(row),
         )
 
+    def local_source_path(self, chunk_id: str) -> Path | None:
+        if self.chunks.empty:
+            return None
+        rows = self.chunks.loc[self.chunks["chunk_id"].astype(str).eq(chunk_id)]
+        if rows.empty:
+            return None
+        source_url = _string(rows.iloc[0]["source_url"])
+        if not source_url:
+            return None
+        parsed = urlsplit(source_url)
+        if parsed.scheme != "file" or parsed.netloc not in ("", "localhost"):
+            return None
+        path = Path(url2pathname(parsed.path)).resolve()
+        filings_dir = (self.root / "data" / "raw" / "filings").resolve()
+        if (
+            not path.is_relative_to(filings_dir)
+            or path.suffix.lower() not in {".pdf", ".zip", ".xbri"}
+            or not path.is_file()
+        ):
+            return None
+        return path
+
     def _get_cached_or_new_query_vector(self, query: str) -> list[float] | None:
         cache = EmbeddingCache(self.root / "data/cache/embeddings")
         query_hash = hashlib.sha256(query.strip().encode("utf-8")).hexdigest()
@@ -336,11 +360,15 @@ class RetrievalService:
         return None
 
     def _source_link(self, row: object) -> str:
-        source_url = str(row["source_url"] or "")
+        source_url = _string(row["source_url"]) or ""
+        if urlsplit(source_url).scheme == "file":
+            source_link = f"/chunks/{quote(str(row['chunk_id']), safe='')}/source"
+        else:
+            source_link = source_url
         page = _int(row["page_number"])
         if page is not None and source_url.lower().split("?")[0].endswith(".pdf"):
-            return f"{source_url}#page={page}"
-        return source_url
+            return f"{source_link}#page={page}"
+        return source_link
 
     def _to_search_result(self, result: dict[str, object]) -> SearchResult:
         doc_id = str(result["doc_id"])

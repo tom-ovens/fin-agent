@@ -359,3 +359,13 @@
   API; React/Vite gives a clean beginner-readable base for later screens.
   This one-screen demo is intentionally not the evaluation UI or the full
   agent, and BM25 performance remains measured before further product features.
+
+## 026 - Open indexed local source files through the API
+- Context: browsers block links from the web demo to `file://` documents.
+- Decision: serve indexed local PDFs and ESEF archives through a read-only
+  chunk-specific endpoint, restricted to files under `data/raw/filings`.
+  PDFs open inline with page anchors; ZIP/XBRI archives download. Keep external
+  source links unchanged.
+- Alternatives: asking users to open local paths manually, or exposing a static
+  directory. Trade-off: the endpoint requires the local backend, but avoids
+  exposing arbitrary files and preserves the original indexed source URL.

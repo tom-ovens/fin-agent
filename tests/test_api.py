@@ -150,6 +150,57 @@ def test_bm25_filters_duplicate_aliases_and_pdf_anchor(tmp_path):
     assert {alias["filing_id"] for alias in result["also_in"]} == {"MC.PA:filing-b"}
 
 
+def test_local_pdf_source_opens_through_api_with_page_anchor(tmp_path):
+    service = _fixture_service(tmp_path)
+    filings_dir = tmp_path / "data" / "raw" / "filings"
+    filings_dir.mkdir(parents=True)
+    pdf = filings_dir / "report with spaces.pdf"
+    pdf.write_bytes(b"%PDF-1.4 fixture")
+    service.chunks.loc[0, "source_url"] = pdf.as_uri()
+    client = TestClient(create_app(root=tmp_path, service=service))
+
+    response = client.get(
+        "/search",
+        params={"q": "chiffre d'affaires", "ticker": "MC.PA"},
+    )
+    result = response.json()["results"][0]
+    assert result["source_url"] == pdf.as_uri()
+    assert result["source_link"] == "http://testserver/chunks/chunk%3Aa/source#page=3"
+    detail = client.get("/chunks/chunk:a").json()
+    assert detail["source_link"] == result["source_link"]
+    source = client.get(result["source_link"])
+    assert source.status_code == 200
+    assert source.content == b"%PDF-1.4 fixture"
+    assert source.headers["content-type"] == "application/pdf"
+    assert source.headers["content-disposition"].startswith("inline;")
+
+
+def test_local_archive_download_and_unsafe_or_missing_sources(tmp_path):
+    service = _fixture_service(tmp_path)
+    filings_dir = tmp_path / "data" / "raw" / "filings"
+    filings_dir.mkdir(parents=True)
+    archive = filings_dir / "annual.xbri"
+    archive.write_bytes(b"archive fixture")
+    service.chunks.loc[0, "source_url"] = archive.as_uri()
+    client = TestClient(create_app(root=tmp_path, service=service))
+
+    source = client.get("/chunks/chunk:a/source")
+    assert source.status_code == 200
+    assert source.headers["content-disposition"].startswith("attachment;")
+    assert source.content == b"archive fixture"
+    assert client.get("/chunks/unknown/source").status_code == 404
+    assert client.get("/chunks/chunk:b/source").status_code == 404
+
+    outside = tmp_path / "outside.pdf"
+    outside.write_bytes(b"private")
+    service.chunks.loc[0, "source_url"] = outside.as_uri()
+    assert client.get("/chunks/chunk:a/source").status_code == 404
+    service.chunks.loc[0, "source_url"] = (filings_dir / "missing.pdf").as_uri()
+    assert client.get("/chunks/chunk:a/source").status_code == 404
+    service.chunks.loc[0, "source_url"] = "file://remote-host/report.pdf"
+    assert client.get("/chunks/chunk:a/source").status_code == 404
+
+
 def test_dense_missing_key_falls_back_to_bm25(tmp_path, monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     app = create_app(root=tmp_path, service=_fixture_service(tmp_path))
