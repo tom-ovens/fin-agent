@@ -1,8 +1,13 @@
+import hashlib
+import json
+
 import pandas as pd
 from fastapi.testclient import TestClient
 
 from finagent.api.app import create_app
+from finagent.api.eval_models import EvaluationResult, VariantResult
 from finagent.api.service import RetrievalService
+from finagent.retrieval.embeddings import SMALL_MODEL, EmbeddingCache, OpenAIEmbeddingProvider
 
 
 def _fixture_service(tmp_path):
@@ -249,3 +254,176 @@ def test_chunk_detail_not_found(tmp_path):
     response = client.get("/chunks/unknown")
 
     assert response.status_code == 404
+
+
+def _eval_client(tmp_path):
+    service = _fixture_service(tmp_path)
+    directory = tmp_path / "data" / "eval"
+    directory.mkdir(parents=True)
+    questions = [
+        {
+            "id": "pilot-01",
+            "question": "chiffre affaires",
+            "ticker": "MC.PA",
+            "type": "numeric",
+            "language": "fr",
+            "as_of_date": None,
+            "gold_chunk_ids": ["MC.PA:filing-a#p3"],
+            "reviewed": False,
+        },
+        {
+            "id": "pilot-02",
+            "question": "revenu",
+            "ticker": "MC.PA",
+            "type": "no_answer",
+            "language": "en",
+            "as_of_date": "2026-05-01",
+            "gold_chunk_ids": [],
+            "reviewed": False,
+        },
+    ]
+    path = directory / "pilot_questions.jsonl"
+    path.write_text("".join(json.dumps(q) + "\n" for q in questions), encoding="utf-8")
+    return TestClient(create_app(root=tmp_path, service=service)), service, path
+
+
+def test_eval_verdicts_are_append_only_latest_wins_and_keep_pilot(tmp_path):
+    client, _, pilot = _eval_client(tmp_path)
+    original = pilot.read_bytes()
+    verdict = {
+        "question_id": "pilot-01",
+        "verdict": "other passage also valid",
+        "notes": "Checked source",
+        "accepted_extra_gold_ids": ["MC.PA:filing-b#p3"],
+        "rejected_gold_ids": ["MC.PA:filing-a#p3"],
+        "reviewer": "reviewer",
+    }
+    assert client.post("/eval/verdicts", json=verdict).status_code == 201
+    result = client.get("/eval/questions").json()["questions"][0]
+    assert result["gold_chunk_ids"] == ["MC.PA:filing-b#p3"]
+    assert result["reviewed"]
+    verdict["accepted_extra_gold_ids"] = []
+    verdict["rejected_gold_ids"] = []
+    verdict["verdict"] = "gold OK"
+    assert client.post("/eval/verdicts", json=verdict).status_code == 201
+    result = client.get("/eval/questions").json()["questions"][0]
+    assert result["gold_chunk_ids"] == ["MC.PA:filing-a#p3"]
+    lines = (
+        (tmp_path / "data" / "eval" / "review_verdicts.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    )
+    assert len(lines) == 2
+    assert all(json.loads(line)["timestamp"].endswith("Z") for line in lines)
+    assert pilot.read_bytes() == original
+
+
+def test_eval_new_questions_are_append_only_and_unreviewed(tmp_path):
+    client, _, _ = _eval_client(tmp_path)
+    payload = {
+        "question": "What is the revenue?",
+        "ticker": "MC.PA",
+        "doc_type": "results_release",
+        "as_of_date": "2026-05-02",
+        "language": "en",
+        "type": "numeric",
+        "answerable": True,
+        "gold_chunk_ids": ["MC.PA:filing-a#p3"],
+    }
+    one = client.post("/eval/questions", json=payload)
+    two = client.post("/eval/questions", json=payload)
+    assert one.status_code == two.status_code == 201
+    assert one.json()["id"].startswith("usr-")
+    assert one.json()["id"] != two.json()["id"]
+    assert not one.json()["reviewed"]
+    assert len(client.get("/eval/questions").json()["questions"]) == 4
+    records = (
+        (tmp_path / "data" / "eval" / "user_questions.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    )
+    assert len(records) == 2
+    payload["gold_chunk_ids"] = ["unknown"]
+    assert client.post("/eval/questions", json=payload).status_code == 422
+
+
+def test_eval_filters_and_day_cutoff_are_applied_before_ranking(tmp_path):
+    client, _, _ = _eval_client(tmp_path)
+    filtered = client.get(
+        "/eval/questions", params={"type": "no_answer", "language": "en", "empty_gold": True}
+    )
+    assert [item["id"] for item in filtered.json()["questions"]] == ["pilot-02"]
+    detail = client.get("/eval/questions/pilot-02", params={"variants": "bm25"}).json()
+    assert detail["variants"][0]["filtered_chunks"] == 0
+    assert detail["variants"][0]["results"] == []
+
+
+def test_eval_detail_flags_gold_and_unconfirmed_equivalent(tmp_path):
+    client, _, _ = _eval_client(tmp_path)
+    detail = client.get("/eval/questions/pilot-01", params={"variants": "bm25"}).json()
+    assert detail["gold"][0]["doc_id"] == "MC.PA:filing-a#p3"
+    results = {item["doc_id"]: item for item in detail["variants"][0]["results"]}
+    assert results["MC.PA:filing-a#p3"]["gold_hit"]
+    assert not results["MC.PA:filing-b#p3"]["gold_hit"]
+    assert "Same content hash" in results["MC.PA:filing-b#p3"]["equivalent_reason"]
+
+
+def test_eval_metrics_are_cache_only_and_report_missing_vectors(tmp_path, monkeypatch):
+    client, service, _ = _eval_client(tmp_path)
+    service.embeddings = pd.DataFrame(
+        [{"model_id": SMALL_MODEL, "chunk_content_hash": "text-hash", "vector": [1.0, 0.0]}]
+    )
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture-key")
+    monkeypatch.setattr(
+        OpenAIEmbeddingProvider,
+        "embed",
+        lambda *args: (_ for _ in ()).throw(AssertionError("Network call forbidden")),
+    )
+    metrics = client.get("/eval/metrics", params={"variants": "bm25,dense_small"})
+    assert metrics.status_code == 200
+    bm25, dense = metrics.json()["variants"]
+    assert bm25["overall"]["n"] == 1
+    assert dense["overall"]["n"] == 0
+    assert dense["unavailable_question_ids"] == ["pilot-01"]
+    assert dense["vectorized_chunks"] == 2
+    filtered = client.get(
+        "/eval/questions", params={"failing": True, "variant": "dense_small"}
+    ).json()
+    assert filtered["unavailable_for_filter"] == ["pilot-01"]
+
+
+def test_eval_metrics_reuse_cached_query_without_api_key(tmp_path, monkeypatch):
+    client, service, _ = _eval_client(tmp_path)
+    service.embeddings = pd.DataFrame(
+        [{"model_id": SMALL_MODEL, "chunk_content_hash": "text-hash", "vector": [1.0, 0.0]}]
+    )
+    cache = EmbeddingCache(tmp_path / "data" / "cache" / "embeddings")
+    cache.put(SMALL_MODEL, hashlib.sha256(b"chiffre affaires").hexdigest(), [1.0, 0.0])
+    cache.commit()
+    cache.close()
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    result = client.get("/eval/metrics", params={"variants": "dense_small"}).json()["variants"][0]
+    assert result["overall"]["n"] == 1
+    assert result["unavailable_question_ids"] == []
+
+
+def test_eval_metrics_use_current_gold_and_correct_ranking_math(tmp_path, monkeypatch):
+    client, service, _ = _eval_client(tmp_path)
+    evaluation = client.app.state.evaluation_service
+    first = service._to_search_result({"doc_id": "MC.PA:filing-b#p3", "score": 2})
+    second = service._to_search_result({"doc_id": "MC.PA:filing-a#p3", "score": 1})
+    results = [
+        EvaluationResult(**first.model_dump(), gold_hit=False),
+        EvaluationResult(**second.model_dump(), gold_hit=True),
+    ]
+    monkeypatch.setattr(
+        evaluation,
+        "run_variants",
+        lambda question, variants, allow_paid: [
+            VariantResult(variant="bm25", filtered_chunks=2, available=True, results=results)
+        ],
+    )
+    metric = client.get("/eval/metrics").json()["variants"][0]
+    assert metric["overall"] == {"n": 1, "hit1": 0.0, "recall5": 1.0, "recall10": 1.0, "mrr": 0.5}
+    assert metric["by_type"]["numeric"]["n"] == 1
+    assert metric["by_language"]["fr"]["n"] == 1

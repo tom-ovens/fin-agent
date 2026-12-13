@@ -75,6 +75,8 @@ class RetrievalService:
             else pd.DataFrame()
         )
         self.stocks = {stock.ticker: stock for stock in load_universe()}
+        self._parent_rows: dict[str, list[object]] | None = None
+        self._hash_rows: dict[str, list[object]] | None = None
 
     def health(self) -> HealthResponse:
         return HealthResponse(
@@ -322,14 +324,33 @@ class RetrievalService:
     def _rows_for_doc_id(self, doc_id: str) -> pd.DataFrame:
         if self.chunks.empty:
             return pd.DataFrame()
-        return self.chunks.loc[
-            self.chunks["parent_chunk_ids"].map(lambda value: doc_id in _parse_parents(value))
-        ]
+        self._ensure_row_indexes()
+        assert self._parent_rows is not None
+        return self.chunks.loc[self._parent_rows.get(doc_id, [])]
+
+    def _ensure_row_indexes(self) -> None:
+        if self._parent_rows is not None:
+            return
+        parent_rows: dict[str, list[object]] = {}
+        hash_rows: dict[str, list[object]] = {}
+        for index, parents, content_hash in zip(
+            self.chunks.index,
+            self.chunks["parent_chunk_ids"],
+            self.chunks["chunk_content_hash"],
+            strict=True,
+        ):
+            for parent in _parse_parents(parents):
+                parent_rows.setdefault(parent, []).append(index)
+            hash_rows.setdefault(str(content_hash), []).append(index)
+        self._hash_rows = hash_rows
+        self._parent_rows = parent_rows
 
     def _aliases_for_row(self, row: object) -> list[Alias]:
         aliases: dict[tuple[str, str], Alias] = {}
         hash_value = str(row["chunk_content_hash"])
-        hash_rows = self.chunks.loc[self.chunks["chunk_content_hash"].astype(str).eq(hash_value)]
+        self._ensure_row_indexes()
+        assert self._hash_rows is not None
+        hash_rows = self.chunks.loc[self._hash_rows.get(hash_value, [])]
         for hash_row in hash_rows.itertuples(index=False):
             parent_ids = _parse_parents(hash_row.parent_chunk_ids)
             if not parent_ids:

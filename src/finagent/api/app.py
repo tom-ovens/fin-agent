@@ -7,7 +7,19 @@ from urllib.parse import urljoin
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from pydantic import TypeAdapter, ValidationError
 
+from finagent.api.eval_models import (
+    MetricsResponse,
+    NewQuestion,
+    QuestionDetail,
+    QuestionsResponse,
+    QuestionSummary,
+    Variant,
+    Verdict,
+    VerdictInput,
+)
+from finagent.api.evaluation import EvaluationService
 from finagent.api.models import (
     ChunkDetail,
     HealthResponse,
@@ -23,10 +35,22 @@ def create_app(*, root: Path | None = None, service: RetrievalService | None = N
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["http://localhost:5173"],
-        allow_methods=["GET"],
+        allow_methods=["GET", "POST"],
         allow_headers=["*"],
     )
     app.state.retrieval_service = service or RetrievalService(root=root or Path.cwd())
+    app.state.evaluation_service = EvaluationService(app.state.retrieval_service)
+
+    def parse_variants(value: str, *, maximum: int) -> list[Variant]:
+        try:
+            variants = TypeAdapter(list[Variant]).validate_python(value.split(","))
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail="Invalid evaluation variant") from exc
+        if not variants or len(variants) > maximum or len(set(variants)) != len(variants):
+            raise HTTPException(
+                status_code=422, detail=f"Select one to {maximum} distinct variants"
+            )
+        return variants
 
     @app.get("/health", response_model=HealthResponse)
     def health() -> HealthResponse:
@@ -81,6 +105,62 @@ def create_app(*, root: Path | None = None, service: RetrievalService | None = N
             content_disposition_type="inline" if is_pdf else "attachment",
             headers={"X-Content-Type-Options": "nosniff"},
         )
+
+    @app.get("/eval/questions", response_model=QuestionsResponse)
+    def eval_questions(
+        reviewed: bool | None = None,
+        empty_gold: bool | None = None,
+        question_type: str | None = Query(default=None, alias="type"),
+        language: str | None = None,
+        failing: bool = False,
+        variant: Variant = "bm25",
+    ) -> QuestionsResponse:
+        return app.state.evaluation_service.list_questions(
+            reviewed=reviewed,
+            empty_gold=empty_gold,
+            question_type=question_type,
+            language=language,
+            failing=failing,
+            variant=variant,
+        )
+
+    @app.post("/eval/questions", response_model=QuestionSummary, status_code=201)
+    def add_eval_question(question: NewQuestion) -> QuestionSummary:
+        try:
+            return app.state.evaluation_service.save_question(question)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/eval/verdicts", response_model=Verdict, status_code=201)
+    def add_eval_verdict(verdict: VerdictInput) -> Verdict:
+        try:
+            return app.state.evaluation_service.save_verdict(verdict)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Question not found") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/eval/metrics", response_model=MetricsResponse)
+    def eval_metrics(variants: str = "bm25") -> MetricsResponse:
+        return app.state.evaluation_service.metrics(parse_variants(variants, maximum=5))
+
+    @app.get("/eval/questions/{question_id}", response_model=QuestionDetail)
+    def eval_question_detail(
+        question_id: str, request: Request, variants: str = "bm25"
+    ) -> QuestionDetail:
+        selected = parse_variants(variants, maximum=3)
+        question = app.state.evaluation_service.get_question(question_id)
+        if question is None:
+            raise HTTPException(status_code=404, detail="Question not found")
+        detail = app.state.evaluation_service.detail(question, selected)
+        for chunk in detail.gold:
+            if chunk.source_link.startswith("/chunks/"):
+                chunk.source_link = urljoin(str(request.base_url), chunk.source_link)
+        for variant in detail.variants:
+            for result in variant.results:
+                if result.source_link.startswith("/chunks/"):
+                    result.source_link = urljoin(str(request.base_url), result.source_link)
+        return detail
 
     return app
 
