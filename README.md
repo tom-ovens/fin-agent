@@ -143,6 +143,13 @@ or source URL and date when available. No abstention threshold is implemented
 yet; the manual failure review is in
 [`docs/eval_failure_review.md`](docs/eval_failure_review.md).
 
+Phase 4-2 adds the 38 deferred filing packages incrementally. Re-run
+`finagent index-chunks`; existing base chunks are reused, 37 ESEF XHTML packages
+are indexed by report/part locator, and the remaining non-ESEF ZIP is listed
+but not processed. The report is written to
+[`docs/deferred_filings_index_report.md`](docs/deferred_filings_index_report.md).
+No embeddings are generated during this step.
+
 ## Status
 - [ ] Phase 1: universe + prices/volumes + data quality
 - [x] Phase 2: Marketaux + RSS news connectors and entity tagging

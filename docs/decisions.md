@@ -333,3 +333,16 @@
 - Trade-offs: DuckDB avoids a new dependency and can scan the current corpus
   quickly, while exact duplicate attachments are indexed once with all filing
   aliases retained for citations and filters.
+
+## 024 - Park the retrieval label review and index deferred filings separately
+- Context: the provisional pilot ran `text-embedding-3-small` on the full
+  30,900-chunk corpus and `text-embedding-3-large` on 541 gold/random-sample
+  texts. It therefore cannot establish a valid small-versus-large winner.
+- Decision: park the label and model review until a purpose-built evaluation UI
+  exists. Keep pilot labels as `reviewed: false`, keep the failure review
+  append-only, and do not treat hybrid RRF as validated.
+- Before model selection: review every label in the UI, run the large model on
+  the full corpus, re-estimate the cost first, and rerun all variants on the
+  exactly same indexed corpus. Small-vs-large can then be compared fairly.
+- Phase 4-2 is index-only: process 37 deferred ESEF packages, leave the 1
+  non-ESEF ZIP unprocessed, and make no paid API call or embedding.
