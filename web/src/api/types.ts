@@ -167,3 +167,78 @@ export interface EvalMetricsResponse {
   notice: string;
   variants: VariantMetrics[];
 }
+
+export type RelevanceLabel = "yes" | "partial" | "no" | "wrong_scope";
+export interface PoolCoverage {
+  depth: number;
+  filtered_chunks: number;
+  vectorized_chunks: number | null;
+  available: boolean;
+  warnings: string[];
+}
+export interface Pool {
+  pool_id: string;
+  question_id: string;
+  variants: Record<string, PoolCoverage>;
+  candidates: { content_hash: string; chunk_id: string }[];
+  warnings: string[];
+}
+export interface PoolProgress {
+  question: EvalQuestion;
+  pool_id: string | null;
+  judged: number;
+  total: number;
+}
+export interface NextPassage {
+  pool_id: string;
+  judged: number;
+  total: number;
+  content_hash: string | null;
+  passage: ChunkDetail | null;
+  source: "pool" | "manual" | null;
+}
+export interface JudgmentInput {
+  question_id: string;
+  content_hash: string;
+  chunk_id: string;
+  label: RelevanceLabel | null;
+  notes: string;
+  source: "pool" | "manual";
+  reviewer: string;
+}
+export interface Judgment extends JudgmentInput {
+  timestamp: string;
+}
+export interface PooledScore {
+  n: number;
+  n5: number;
+  n10: number;
+  relevant_n5: number;
+  relevant_n10: number;
+  hit1: number | null;
+  precision5: number | null;
+  precision10: number | null;
+  recall5: number | null;
+  recall10: number | null;
+  mrr: number | null;
+  ndcg10: number | null;
+  unjudged5: number | null;
+  unjudged10: number | null;
+}
+export interface PooledScoreGroup {
+  overall: PooledScore;
+  by_type: Record<string, PooledScore>;
+  by_language: Record<string, PooledScore>;
+}
+export interface PooledMetrics {
+  notice: string;
+  variants: {
+    variant: EvalVariant;
+    strict: PooledScoreGroup;
+    lenient: PooledScoreGroup;
+    coverage: Record<string, PoolCoverage>;
+    pool_ids: Record<string, string>;
+    abstention: Record<string, { question_id: string; top_score: number | null; unjudged: number }[]>;
+    missing_question_ids: string[];
+  }[];
+}

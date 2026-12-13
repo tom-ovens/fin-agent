@@ -119,11 +119,17 @@ class EvaluationService:
             raise FileNotFoundError(f"Pilot questions not found: {pilot}")
         records = _read_jsonl(pilot)
         records.extend(_read_jsonl(self.directory / "user_questions.jsonl"))
-        verdicts = {
-            verdict.question_id: verdict
-            for record in _read_jsonl(self.directory / "review_verdicts.jsonl")
-            for verdict in [Verdict.model_validate(record)]
-        }
+        verdicts: dict[str, Verdict] = {}
+        gold_verdicts: dict[str, Verdict] = {}
+        for record in _read_jsonl(self.directory / "review_verdicts.jsonl"):
+            verdict = Verdict.model_validate(record)
+            verdicts[verdict.question_id] = verdict
+            if (
+                verdict.verdict not in ("question unclear", "system failure")
+                or verdict.accepted_extra_gold_ids
+                or verdict.rejected_gold_ids
+            ):
+                gold_verdicts[verdict.question_id] = verdict
         questions = []
         seen: set[str] = set()
         for record in records:
@@ -133,8 +139,9 @@ class EvaluationService:
             seen.add(question_id)
             original = list(dict.fromkeys(record["gold_chunk_ids"]))
             verdict = verdicts.get(question_id)
-            rejected = set(verdict.rejected_gold_ids) if verdict else set()
-            extras = verdict.accepted_extra_gold_ids if verdict else []
+            gold_verdict = gold_verdicts.get(question_id)
+            rejected = set(gold_verdict.rejected_gold_ids) if gold_verdict else set()
+            extras = gold_verdict.accepted_extra_gold_ids if gold_verdict else []
             gold = [item for item in dict.fromkeys(original + extras) if item not in rejected]
             questions.append(
                 QuestionSummary(
@@ -170,9 +177,12 @@ class EvaluationService:
         question = self.get_question(data.question_id)
         if question is None:
             raise KeyError(data.question_id)
-        self._validate_gold_ids(data.accepted_extra_gold_ids)
-        if not set(data.rejected_gold_ids).issubset(question.original_gold_ids):
-            raise ValueError("Only original gold IDs can be rejected")
+        if (
+            data.verdict not in ("question unclear", "system failure")
+            or data.accepted_extra_gold_ids
+            or data.rejected_gold_ids
+        ):
+            raise ValueError("Only question-level flags may be saved as verdicts")
         verdict = Verdict(**data.model_dump(), timestamp=datetime.now(UTC))
         _append_jsonl(self.directory / "review_verdicts.jsonl", verdict.model_dump(mode="json"))
         return verdict
@@ -273,7 +283,12 @@ class EvaluationService:
                 cache.close()
 
     def run_variants(
-        self, question: QuestionSummary, variants: list[Variant], *, allow_paid: bool
+        self,
+        question: QuestionSummary,
+        variants: list[Variant],
+        *,
+        allow_paid: bool,
+        depth: int = 10,
     ) -> list[VariantResult]:
         if not variants:
             return []
@@ -295,7 +310,7 @@ class EvaluationService:
             as_of=question.as_of_date,
             include_untagged=False,
         )
-        bm25 = bm25_search(chunks, question.question, limit=10)
+        bm25 = bm25_search(chunks, question.question, limit=depth)
         dense_by_model: dict[str, tuple[list[dict[str, object]] | None, int, str | None]] = {}
         responses = []
         proposals = {
@@ -353,7 +368,7 @@ class EvaluationService:
                             model, question.question, allow_paid=allow_paid
                         )
                         if vector is not None:
-                            dense = dense_search(chunks, model_vectors, vector, limit=10)
+                            dense = dense_search(chunks, model_vectors, vector, limit=depth)
                     dense_by_model[model] = (dense, count_for_model, warning)
                 dense, count, warning = dense_by_model[model]
                 if count < len(chunks):
@@ -366,7 +381,7 @@ class EvaluationService:
                     available = False
                     ranked = []
                 elif variant.startswith("hybrid"):
-                    ranked = reciprocal_rank_fusion(bm25, dense, k=60, limit=10)
+                    ranked = reciprocal_rank_fusion(bm25, dense, k=60, limit=depth)
                 else:
                     ranked = dense
             results = []

@@ -11,6 +11,12 @@ import type {
   TickerSummary,
   Verdict,
   VerdictInput,
+  Pool,
+  PoolProgress,
+  NextPassage,
+  JudgmentInput,
+  Judgment,
+  PooledMetrics,
 } from "./types";
 
 const API_BASE_URL =
@@ -140,6 +146,51 @@ export async function createEvalQuestion(question: NewQuestion): Promise<EvalQue
 export async function getEvalMetrics(variants: EvalVariant[]): Promise<EvalMetricsResponse> {
   const params = new URLSearchParams({ variants: variants.join(",") });
   return readJson<EvalMetricsResponse>(
-    await fetch(`${API_BASE_URL}/eval/metrics?${params}`),
+    await fetch(`${API_BASE_URL}/eval/legacy-metrics?${params}`),
   );
+}
+
+export async function getPoolProgress(): Promise<PoolProgress[]> {
+  return readJson<PoolProgress[]>(await fetch(`${API_BASE_URL}/eval/progress`));
+}
+
+export async function buildPool(id: string, variants: EvalVariant[], depth: number): Promise<Pool> {
+  return readJson<Pool>(
+    await fetch(`${API_BASE_URL}/eval/pools/${encodeURIComponent(id)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ variants, depth }),
+    }),
+  );
+}
+
+export async function addManualPassage(id: string, chunkId: string): Promise<Pool> {
+  return readJson<Pool>(
+    await fetch(`${API_BASE_URL}/eval/pools/${encodeURIComponent(id)}/manual`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ chunk_id: chunkId }),
+    }),
+  );
+}
+
+export async function getNextPassage(id: string, skipped: string[]): Promise<NextPassage> {
+  const params = new URLSearchParams({ question_id: id });
+  skipped.forEach((hash) => params.append("skip", hash));
+  return readJson<NextPassage>(await fetch(`${API_BASE_URL}/eval/judging/next?${params}`));
+}
+
+export async function saveJudgment(judgment: JudgmentInput): Promise<Judgment> {
+  return readJson<Judgment>(
+    await fetch(`${API_BASE_URL}/eval/judgments`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(judgment),
+    }),
+  );
+}
+
+export async function getPooledMetrics(variants: EvalVariant[]): Promise<PooledMetrics> {
+  const params = new URLSearchParams({ variants: variants.join(",") });
+  return readJson<PooledMetrics>(await fetch(`${API_BASE_URL}/eval/metrics?${params}`));
 }

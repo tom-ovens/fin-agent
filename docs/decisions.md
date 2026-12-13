@@ -397,3 +397,24 @@
   Keep passage search available to discover potential additional gold.
 - Alternative: always show a default ranking. Trade-off: reviewers must opt in
   to comparison, but can review and save even if retrieval fails or is slow.
+
+## 029 - Pooled relevance judgments
+- Context: fixed pilot golds were unreviewed and could miss valid answers.
+  The reviewer needs to assess evidence independently of retrieval rankings.
+- Decision: freeze append-only pools from several cached-only retrieval
+  variants plus legacy proposals, deduplicate by content hash and judge one
+  shuffled passage at a time without displaying method, rank or score.
+  Append judgments by question and hash; an undo appends a null-label
+  tombstone. Keep question flags separate and retain legacy gold metrics.
+- Decision: compute strict (yes) and lenient (yes or partial) scores from each
+  variant's frozen ranks. Report unjudged counts and the displayed figures
+  obtained by treating unjudged passages as nonrelevant. Pool recall uses
+  judged relevant passages as its denominator; questions without one are
+  excluded from recall and nDCG and their sample size is shown.
+  Duplicate content in one ranking counts once at its best original rank;
+  precision divides by the cutoff even when fewer results are returned.
+- Alternatives: fixed gold-only review or automatic relevance labels.
+  Trade-offs: pools are biased toward their contributing methods and cached
+  vector coverage, can miss answers, and judged-pool recall is not guaranteed
+  to be a lower bound on corpus recall. Neither no judged yes nor all rejected
+  candidates proves that the corpus cannot answer. No threshold is selected.

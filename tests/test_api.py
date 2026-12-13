@@ -1,13 +1,16 @@
 import hashlib
 import json
+import math
 import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pandas as pd
+import pytest
 from fastapi.testclient import TestClient
 
 from finagent.api.app import create_app
 from finagent.api.eval_models import EvaluationResult, VariantResult
+from finagent.api.pooled import Pool, PoolCandidate, Rank, _score
 from finagent.api.service import RetrievalService
 from finagent.retrieval.embeddings import SMALL_MODEL, EmbeddingCache, OpenAIEmbeddingProvider
 
@@ -333,21 +336,16 @@ def test_eval_verdicts_are_append_only_latest_wins_and_keep_pilot(tmp_path):
         "rejected_gold_ids": ["MC.PA:filing-a#p3"],
         "reviewer": "reviewer",
     }
-    assert client.post("/eval/verdicts", json=verdict).status_code == 201
-    result = client.get("/eval/questions").json()["questions"][0]
-    assert result["gold_chunk_ids"] == ["MC.PA:filing-b#p3"]
-    assert result["reviewed"]
-    detail = client.get("/eval/questions/pilot-01").json()
-    assert {gold["doc_id"] for gold in detail["gold"]} == {
-        "MC.PA:filing-a#p3",
-        "MC.PA:filing-b#p3",
-    }
+    assert client.post("/eval/verdicts", json=verdict).status_code == 422
     verdict["accepted_extra_gold_ids"] = []
     verdict["rejected_gold_ids"] = []
-    verdict["verdict"] = "gold OK"
+    verdict["verdict"] = "question unclear"
+    assert client.post("/eval/verdicts", json=verdict).status_code == 201
+    verdict["notes"] = "More context needed"
     assert client.post("/eval/verdicts", json=verdict).status_code == 201
     result = client.get("/eval/questions").json()["questions"][0]
     assert result["gold_chunk_ids"] == ["MC.PA:filing-a#p3"]
+    assert result["latest_verdict"]["notes"] == "More context needed"
     lines = (
         (tmp_path / "data" / "eval" / "review_verdicts.jsonl")
         .read_text(encoding="utf-8")
@@ -437,21 +435,29 @@ def test_eval_can_accept_one_passage_when_rejecting_its_parent(tmp_path):
     service.chunks.loc[1, "parent_chunk_ids"] = '["MC.PA:filing-a#p3"]'
     service.chunks.loc[0, "text"] = "An unrelated passage."
     service.chunks.loc[1, "text"] = "chiffre affaires"
-    response = client.post(
-        "/eval/verdicts",
-        json={
-            "question_id": "pilot-01",
-            "verdict": "other passage also valid",
-            "reviewer": "reviewer",
-            "accepted_extra_gold_ids": ["chunk:b"],
-            "rejected_gold_ids": ["MC.PA:filing-a#p3"],
-        },
+    record = {
+        "question_id": "pilot-01",
+        "verdict": "other passage also valid",
+        "reviewer": "reviewer",
+        "accepted_extra_gold_ids": ["chunk:b"],
+        "rejected_gold_ids": ["MC.PA:filing-a#p3"],
+        "timestamp": "2026-01-01T00:00:00Z",
+    }
+    (tmp_path / "data" / "eval" / "review_verdicts.jsonl").write_text(
+        json.dumps(record) + "\n", encoding="utf-8"
     )
-    assert response.status_code == 201
     result = client.get("/eval/questions/pilot-01").json()["variants"][0]["results"][0]
     assert result["chunk_id"] == "chunk:b"
     assert result["gold_hit"]
-    assert client.get("/eval/metrics").json()["variants"][0]["overall"]["hit1"] == 1
+    assert client.get("/eval/legacy-metrics").json()["variants"][0]["overall"]["hit1"] == 1
+    assert (
+        client.post(
+            "/eval/verdicts",
+            json={"question_id": "pilot-01", "verdict": "question unclear", "reviewer": "reviewer"},
+        ).status_code
+        == 201
+    )
+    assert client.get("/eval/questions").json()["questions"][0]["gold_chunk_ids"] == ["chunk:b"]
 
 
 def test_eval_detail_flags_duplicate_attachment_on_same_page(tmp_path):
@@ -474,7 +480,7 @@ def test_eval_metrics_are_cache_only_and_report_missing_vectors(tmp_path, monkey
         "embed",
         lambda *args: (_ for _ in ()).throw(AssertionError("Network call forbidden")),
     )
-    metrics = client.get("/eval/metrics", params={"variants": "bm25,dense_small"})
+    metrics = client.get("/eval/legacy-metrics", params={"variants": "bm25,dense_small"})
     assert metrics.status_code == 200
     bm25, dense = metrics.json()["variants"]
     assert bm25["overall"]["n"] == 1
@@ -497,7 +503,9 @@ def test_eval_metrics_reuse_cached_query_without_api_key(tmp_path, monkeypatch):
     cache.commit()
     cache.close()
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    result = client.get("/eval/metrics", params={"variants": "dense_small"}).json()["variants"][0]
+    result = client.get("/eval/legacy-metrics", params={"variants": "dense_small"}).json()[
+        "variants"
+    ][0]
     assert result["overall"]["n"] == 1
     assert result["unavailable_question_ids"] == []
 
@@ -552,7 +560,207 @@ def test_eval_metrics_use_current_gold_and_correct_ranking_math(tmp_path, monkey
             VariantResult(variant="bm25", filtered_chunks=2, available=True, results=results)
         ],
     )
-    metric = client.get("/eval/metrics").json()["variants"][0]
+    metric = client.get("/eval/legacy-metrics").json()["variants"][0]
     assert metric["overall"] == {"n": 1, "hit1": 0.0, "recall5": 1.0, "recall10": 1.0, "mrr": 0.5}
     assert metric["by_type"]["numeric"]["n"] == 1
     assert metric["by_language"]["fr"]["n"] == 1
+
+
+def test_pooled_judgments_deduplicate_undo_and_carry_over(tmp_path, monkeypatch):
+    client, service, pilot = _eval_client(tmp_path)
+    original = pilot.read_bytes()
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture-key")
+    monkeypatch.setattr(
+        OpenAIEmbeddingProvider,
+        "embed",
+        lambda *args: (_ for _ in ()).throw(AssertionError("Network call forbidden")),
+    )
+    payload = {"variants": ["bm25", "dense_small"], "depth": 10}
+    response = client.post("/eval/pools/pilot-01", json=payload)
+    assert response.status_code == 201
+    pool = response.json()
+    assert len(pool["candidates"]) == 1
+    assert set(pool["candidates"][0]["chunk_ids"]) == {"chunk:a", "chunk:b"}
+    assert pool["candidates"][0]["legacy_gold"]
+    assert not pool["variants"]["dense_small"]["available"]
+    first = client.get("/eval/judging/next", params={"question_id": "pilot-01"}).json()
+    assert first == client.get("/eval/judging/next", params={"question_id": "pilot-01"}).json()
+    assert "ranks" not in first and "score" not in first
+    judgment = {
+        "question_id": "pilot-01",
+        "content_hash": first["content_hash"],
+        "chunk_id": first["passage"]["chunk_id"],
+        "label": "yes",
+        "notes": "",
+        "source": first["source"],
+        "reviewer": "reviewer",
+    }
+    assert client.post("/eval/judgments", json=judgment).status_code == 201
+    assert (
+        client.get("/eval/judging/next", params={"question_id": "pilot-01"}).json()["judged"] == 1
+    )
+    service.embeddings = pd.DataFrame(
+        [{"model_id": SMALL_MODEL, "chunk_content_hash": "text-hash", "vector": [1.0, 0.0]}]
+    )
+    cache = EmbeddingCache(tmp_path / "data" / "cache" / "embeddings")
+    cache.put(SMALL_MODEL, hashlib.sha256(b"chiffre affaires").hexdigest(), [1.0, 0.0])
+    cache.commit()
+    cache.close()
+    extended = client.post("/eval/pools/pilot-01", json={"variants": ["dense_small"], "depth": 5})
+    assert extended.status_code == 201
+    assert extended.json()["variants"]["dense_small"]["available"]
+    assert set(extended.json()["candidates"][0]["ranks"]) == {"bm25", "dense_small"}
+    assert (
+        client.get("/eval/judging/next", params={"question_id": "pilot-01"}).json()["passage"]
+        is None
+    )
+    assert client.get("/eval/judging/pilot-01/reveal").json()[0]["label"] == "yes"
+    judgment["label"] = None
+    assert client.post("/eval/judgments", json=judgment).status_code == 201
+    assert (
+        client.get("/eval/judging/next", params={"question_id": "pilot-01"}).json()["judged"] == 0
+    )
+    assert client.post("/eval/judgments", json=judgment).status_code == 422
+    journal = tmp_path / "data" / "eval" / "relevance_judgments.jsonl"
+    assert len(journal.read_text(encoding="utf-8").splitlines()) == 2
+    assert (
+        len((tmp_path / "data" / "eval" / "pools.jsonl").read_text(encoding="utf-8").splitlines())
+        == 2
+    )
+    assert pilot.read_bytes() == original
+
+
+def test_pool_metrics_strict_lenient_and_unjudged():
+    from datetime import UTC, datetime
+
+    from finagent.api.pooled import Coverage, Judgment
+
+    pool = Pool(
+        pool_id="p",
+        question_id="q",
+        created_at=datetime.now(UTC),
+        variants={
+            "bm25": Coverage(
+                depth=10, filtered_chunks=3, vectorized_chunks=None, available=True, warnings=[]
+            )
+        },
+        candidates=[
+            PoolCandidate(
+                content_hash="a",
+                chunk_id="a",
+                chunk_ids=["a"],
+                aliases=[],
+                ranks={"bm25": Rank(rank=1, score=3)},
+            ),
+            PoolCandidate(
+                content_hash="b",
+                chunk_id="b",
+                chunk_ids=["b"],
+                aliases=[],
+                ranks={"bm25": Rank(rank=2, score=2)},
+            ),
+            PoolCandidate(
+                content_hash="c",
+                chunk_id="c",
+                chunk_ids=["c"],
+                aliases=[],
+                ranks={"bm25": Rank(rank=3, score=1)},
+            ),
+        ],
+    )
+    judgments = {
+        ("q", "a"): Judgment(
+            question_id="q",
+            content_hash="a",
+            chunk_id="a",
+            label="partial",
+            source="pool",
+            reviewer="r",
+            timestamp=datetime.now(UTC),
+        ),
+        ("q", "b"): Judgment(
+            question_id="q",
+            content_hash="b",
+            chunk_id="b",
+            label="yes",
+            source="pool",
+            reviewer="r",
+            timestamp=datetime.now(UTC),
+        ),
+    }
+    strict = _score(pool, "bm25", judgments, lenient=False)
+    assert strict["hit1"] == 0
+    assert strict["precision5"] == 0.2
+    assert strict["recall5"] == 1
+    assert strict["mrr"] == 0.5
+    assert strict["ndcg10"] == pytest.approx(1 / math.log2(3))
+    assert strict["unjudged10"] == 1
+    lenient = _score(pool, "bm25", judgments, lenient=True)
+    assert lenient["hit1"] == 1
+    assert lenient["precision5"] == 0.4
+    assert lenient["recall10"] == 1
+    assert lenient["ndcg10"] == pytest.approx(1)
+    pool.variants["bm25"].depth = 5
+    limited = _score(pool, "bm25", judgments, lenient=False)
+    assert limited["precision5"] == 0.2
+    assert limited["precision10"] is None
+    assert limited["recall10"] is None
+    assert limited["unjudged10"] is None
+    assert limited["ndcg10"] is None
+
+
+def test_pool_manual_passage_and_reindex_keep_judgment(tmp_path):
+    client, service, _ = _eval_client(tmp_path)
+    service.chunks.loc[1, "chunk_content_hash"] = "another-hash"
+    pool = client.post("/eval/pools/pilot-02", json={"variants": ["bm25"], "depth": 10}).json()
+    assert pool["variants"]["bm25"]["filtered_chunks"] == 0
+    assert pool["candidates"] == []
+    manual = client.post("/eval/pools/pilot-02/manual", json={"chunk_id": "chunk:b"})
+    assert manual.status_code == 201
+    next_passage = client.get("/eval/judging/next", params={"question_id": "pilot-02"}).json()
+    assert next_passage["source"] == "manual"
+    judgment = {
+        "question_id": "pilot-02",
+        "content_hash": next_passage["content_hash"],
+        "chunk_id": next_passage["passage"]["chunk_id"],
+        "label": "wrong_scope",
+        "source": "manual",
+        "reviewer": "reviewer",
+    }
+    assert client.post("/eval/judgments", json=judgment).status_code == 201
+    service.chunks.loc[1, "chunk_id"] = "chunk:reindexed"
+    client.app.state.retrieval_service._hash_rows = None
+    client.app.state.retrieval_service._parent_rows = None
+    assert client.get("/eval/progress").json()[1]["judged"] == 1
+    judgment["chunk_id"] = "chunk:reindexed"
+    judgment["label"] = None
+    assert client.post("/eval/judgments", json=judgment).status_code == 201
+    next_passage = client.get("/eval/judging/next", params={"question_id": "pilot-02"}).json()
+    assert next_passage["passage"]["chunk_id"] == "chunk:reindexed"
+
+
+def test_pool_shuffle_proposals_and_unjudged_metrics(tmp_path):
+    client, service, _ = _eval_client(tmp_path)
+    service.chunks.loc[1, "chunk_content_hash"] = "another-hash"
+    proposals = tmp_path / "data" / "eval" / "gold_proposals.jsonl"
+    proposals.write_text(
+        json.dumps({"question_id": "pilot-01", "proposed_gold_chunk_ids": ["chunk:b"]}) + "\n",
+        encoding="utf-8",
+    )
+    pool = client.post("/eval/pools/pilot-01", json={"variants": ["bm25"], "depth": 10}).json()
+    assert len(pool["candidates"]) == 2
+    assert next(c for c in pool["candidates"] if c["content_hash"] == "another-hash")["proposal"]
+    expected = sorted(
+        [c["content_hash"] for c in pool["candidates"]],
+        key=lambda item: hashlib.sha256(f"pilot-01:{pool['pool_id']}:{item}".encode()).hexdigest(),
+    )
+    first = client.get("/eval/judging/next", params={"question_id": "pilot-01"}).json()
+    second = client.get(
+        "/eval/judging/next", params={"question_id": "pilot-01", "skip": first["content_hash"]}
+    ).json()
+    assert [first["content_hash"], second["content_hash"]] == expected
+    result = client.get("/eval/metrics", params={"variants": "bm25"}).json()["variants"][0]
+    assert result["pool_ids"]["pilot-01"] == pool["pool_id"]
+    assert result["strict"]["overall"]["unjudged10"] == 2
+    assert result["strict"]["overall"]["recall10"] is None
+    assert result["strict"]["overall"]["relevant_n10"] == 0

@@ -2,6 +2,7 @@
 
 from datetime import date
 from pathlib import Path
+from typing import Annotated
 from urllib.parse import urljoin
 
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -27,6 +28,19 @@ from finagent.api.models import (
     SearchResponse,
     TickerSummary,
 )
+from finagent.api.pooled import (
+    Judgment,
+    JudgmentInput,
+    ManualInput,
+    NextPassage,
+    Pool,
+    PooledMetrics,
+    PoolRequest,
+    PoolService,
+    Progress,
+    RevealItem,
+    pooled_metrics,
+)
 from finagent.api.service import RetrievalService
 
 
@@ -40,6 +54,7 @@ def create_app(*, root: Path | None = None, service: RetrievalService | None = N
     )
     app.state.retrieval_service = service or RetrievalService(root=root or Path.cwd())
     app.state.evaluation_service = EvaluationService(app.state.retrieval_service)
+    app.state.pool_service = PoolService(app.state.evaluation_service)
 
     def parse_variants(value: str, *, maximum: int, allow_empty: bool = False) -> list[Variant]:
         if not value and allow_empty:
@@ -142,9 +157,69 @@ def create_app(*, root: Path | None = None, service: RetrievalService | None = N
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    @app.get("/eval/metrics", response_model=MetricsResponse)
-    def eval_metrics(variants: str = "bm25") -> MetricsResponse:
+    @app.get("/eval/legacy-metrics", response_model=MetricsResponse)
+    def eval_legacy_metrics(variants: str = "bm25") -> MetricsResponse:
         return app.state.evaluation_service.metrics(parse_variants(variants, maximum=5))
+
+    @app.get("/eval/metrics", response_model=PooledMetrics)
+    def eval_metrics(variants: str = "bm25,dense_small,hybrid_small") -> PooledMetrics:
+        return pooled_metrics(app.state.pool_service, parse_variants(variants, maximum=5))
+
+    @app.get("/eval/progress", response_model=list[Progress])
+    def eval_progress() -> list[Progress]:
+        return app.state.pool_service.progress()
+
+    @app.post("/eval/pools/{question_id}", response_model=Pool, status_code=201)
+    def build_pool(question_id: str, options: PoolRequest) -> Pool:
+        try:
+            return app.state.pool_service.build(question_id, options)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Question not found") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/eval/pools/{question_id}/manual", response_model=Pool, status_code=201)
+    def manual_pool(question_id: str, data: ManualInput) -> Pool:
+        try:
+            return app.state.pool_service.manual(question_id, data.chunk_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Question not found") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/eval/judging/next", response_model=NextPassage)
+    def next_judgment(
+        request: Request,
+        question_id: str = Query(min_length=1),
+        skip: Annotated[list[str] | None, Query()] = None,
+    ) -> NextPassage:
+        try:
+            result = app.state.pool_service.next(question_id, set(skip or []))
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Question not found") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if result.passage and result.passage.source_link.startswith("/chunks/"):
+            result.passage.source_link = urljoin(str(request.base_url), result.passage.source_link)
+        return result
+
+    @app.get("/eval/judging/{question_id}/reveal", response_model=list[RevealItem])
+    def reveal(question_id: str) -> list[RevealItem]:
+        try:
+            return app.state.pool_service.reveal(question_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Question not found") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/eval/judgments", response_model=Judgment, status_code=201)
+    def judge(data: JudgmentInput) -> Judgment:
+        try:
+            return app.state.pool_service.judge(data)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Question not found") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @app.get("/eval/questions/{question_id}", response_model=QuestionDetail)
     def eval_question_detail(
