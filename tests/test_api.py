@@ -398,6 +398,21 @@ def test_eval_filters_and_day_cutoff_are_applied_before_ranking(tmp_path):
     assert detail["variants"][0]["results"] == []
 
 
+def test_eval_gold_can_be_reviewed_without_running_a_search(tmp_path, monkeypatch):
+    client, _, _ = _eval_client(tmp_path)
+
+    def search_must_not_run(*args, **kwargs):
+        raise AssertionError("Gold review must not run a retrieval method")
+
+    monkeypatch.setattr("finagent.api.evaluation.bm25_search", search_must_not_run)
+    response = client.get("/eval/questions/pilot-01", params={"variants": ""})
+
+    assert response.status_code == 200
+    assert response.json()["gold"][0]["doc_id"] == "MC.PA:filing-a#p3"
+    assert response.json()["variants"] == []
+    assert client.get("/eval/metrics", params={"variants": ""}).status_code == 422
+
+
 def test_eval_detail_flags_gold_and_unconfirmed_equivalent(tmp_path):
     client, _, _ = _eval_client(tmp_path)
     detail = client.get("/eval/questions/pilot-01", params={"variants": "bm25"}).json()

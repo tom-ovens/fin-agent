@@ -275,6 +275,8 @@ class EvaluationService:
     def run_variants(
         self, question: QuestionSummary, variants: list[Variant], *, allow_paid: bool
     ) -> list[VariantResult]:
+        if not variants:
+            return []
         if self.retrieval.chunks.empty:
             return [
                 VariantResult(

@@ -80,7 +80,31 @@ export async function getEvalQuestions(filters: EvalFilters): Promise<EvalQuesti
   if (filters.language) params.set("language", filters.language);
   if (filters.failing) params.set("failing", "true");
   if (filters.variant) params.set("variant", filters.variant);
-  return readJson<EvalQuestionsResponse>(await fetch(`${API_BASE_URL}/eval/questions?${params}`));
+  const controller = new AbortController();
+  const timeout = filters.failing
+    ? undefined
+    : window.setTimeout(() => controller.abort(), 15000);
+  try {
+    const response = await fetch(`${API_BASE_URL}/eval/questions?${params}`, {
+      signal: controller.signal,
+    });
+    if (response.status === 404) {
+      throw new Error(
+        "The running backend does not have the evaluation API. Restart it with `uv run finagent serve` from the project root.",
+      );
+    }
+    return await readJson<EvalQuestionsResponse>(response);
+  } catch (error: unknown) {
+    if (controller.signal.aborted) {
+      throw new Error("Loading questions timed out. Check that the backend is running, then retry.");
+    }
+    if (error instanceof TypeError) {
+      throw new Error("Cannot reach the backend. Start it with `uv run finagent serve` and open http://localhost:5173.");
+    }
+    throw error;
+  } finally {
+    if (timeout !== undefined) window.clearTimeout(timeout);
+  }
 }
 
 export async function getEvalQuestion(

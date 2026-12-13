@@ -41,7 +41,9 @@ def create_app(*, root: Path | None = None, service: RetrievalService | None = N
     app.state.retrieval_service = service or RetrievalService(root=root or Path.cwd())
     app.state.evaluation_service = EvaluationService(app.state.retrieval_service)
 
-    def parse_variants(value: str, *, maximum: int) -> list[Variant]:
+    def parse_variants(value: str, *, maximum: int, allow_empty: bool = False) -> list[Variant]:
+        if not value and allow_empty:
+            return []
         try:
             variants = TypeAdapter(list[Variant]).validate_python(value.split(","))
         except ValidationError as exc:
@@ -148,7 +150,7 @@ def create_app(*, root: Path | None = None, service: RetrievalService | None = N
     def eval_question_detail(
         question_id: str, request: Request, variants: str = "bm25"
     ) -> QuestionDetail:
-        selected = parse_variants(variants, maximum=3)
+        selected = parse_variants(variants, maximum=3, allow_empty=True)
         question = app.state.evaluation_service.get_question(question_id)
         if question is None:
             raise HTTPException(status_code=404, detail="Question not found")

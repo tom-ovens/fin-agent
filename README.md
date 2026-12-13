@@ -178,9 +178,10 @@ Local PDF sources open through the backend; local ESEF archives download instead
 and need to be opened separately. External source links depend on their publisher.
 
 Select **Evaluation** to review pilot questions or add your own. Review the
-gold passages and source documents, compare up to three live variants, mark
+gold passages and source documents independently of search methods, mark
 invalid or additional gold passages, then save a verdict with your reviewer
-name. Verdicts and user questions are appended to
+name. Comparing up to three live variants is optional and runs only when
+requested. Verdicts and user questions are appended to
 `data/eval/review_verdicts.jsonl` and `data/eval/user_questions.jsonl`;
 `pilot_questions.jsonl` is never edited. These files are tracked, so inspect
 your reviews before committing. A pilot gold ID can group multiple passages:
@@ -190,9 +191,11 @@ extra gold instead.
 The Metrics tab is provisional: labels may be unreviewed and the vector
 coverage differs between models. Metrics and failing filters use cached query
 vectors only and list unavailable questions; calculations can take minutes.
-Choosing a dense/hybrid variant for one question can make a paid query
+Running a dense/hybrid variant for one question can make a paid query
 embedding call if its vector is not cached. No corpus embeddings are created.
 The as-of date includes the whole Europe/Paris calendar day.
+If the question list reports that the evaluation API is missing, stop the old
+backend with Ctrl+C and restart `uv run finagent serve` from the project root.
 
 ## Status
 - [ ] Phase 1: universe + prices/volumes + data quality

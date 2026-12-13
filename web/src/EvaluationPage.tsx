@@ -131,10 +131,17 @@ export default function EvaluationPage() {
   const [filterVariant, setFilterVariant] = useState<EvalVariant>("bm25");
   const [revision, setRevision] = useState(0);
   const [selectedId, setSelectedId] = useState("");
-  const [variants, setVariants] = useState<EvalVariant[]>(["bm25"]);
+  const [variants, setVariants] = useState<EvalVariant[]>([]);
   const [detail, setDetail] = useState<EvalQuestionDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
+  const [comparisonRequest, setComparisonRequest] = useState<{
+    questionId: string;
+    variants: EvalVariant[];
+  } | null>(null);
+  const [comparison, setComparison] = useState<EvalQuestionDetail | null>(null);
+  const [comparisonLoading, setComparisonLoading] = useState(false);
+  const [comparisonError, setComparisonError] = useState<string | null>(null);
   const [verdict, setVerdict] = useState<VerdictName | "">("");
   const [notes, setNotes] = useState("");
   const [reviewer, setReviewer] = useState("");
@@ -200,7 +207,7 @@ export default function EvaluationPage() {
     setDetailLoading(true);
     setDetailError(null);
     setDetail(null);
-    getEvalQuestion(selectedId, variants).then((response) => {
+    getEvalQuestion(selectedId, []).then((response) => {
       if (active) setDetail(response);
     }).catch((error: unknown) => {
       if (active) setDetailError(message(error));
@@ -208,7 +215,26 @@ export default function EvaluationPage() {
       if (active) setDetailLoading(false);
     });
     return () => { active = false; };
-  }, [selectedId, variants, revision]);
+  }, [selectedId, revision]);
+
+  useEffect(() => {
+    setComparison(null);
+    setComparisonError(null);
+    if (!comparisonRequest || comparisonRequest.questionId !== selectedId) {
+      setComparisonLoading(false);
+      return;
+    }
+    let active = true;
+    setComparisonLoading(true);
+    getEvalQuestion(comparisonRequest.questionId, comparisonRequest.variants).then((response) => {
+      if (active) setComparison(response);
+    }).catch((error: unknown) => {
+      if (active) setComparisonError(message(error));
+    }).finally(() => {
+      if (active) setComparisonLoading(false);
+    });
+    return () => { active = false; };
+  }, [comparisonRequest, selectedId]);
 
   function move(offset: number) {
     const questions = list?.questions ?? [];
@@ -235,6 +261,7 @@ export default function EvaluationPage() {
         reviewer: reviewer.trim(),
       });
       setSaveMessage("Verdict saved. The original pilot labels were not changed.");
+      setComparisonRequest(null);
       if (next && nextId) setSelectedId(nextId);
       setRevision((value) => value + 1);
     } catch (error: unknown) {
@@ -264,7 +291,7 @@ export default function EvaluationPage() {
 
   function toggleVariant(variant: EvalVariant) {
     setVariants((current) => {
-      if (current.includes(variant)) return current.length > 1 ? current.filter((item) => item !== variant) : current;
+      if (current.includes(variant)) return current.filter((item) => item !== variant);
       return current.length < 3 ? [...current, variant] : current;
     });
   }
@@ -300,7 +327,7 @@ export default function EvaluationPage() {
         <div className="eval-layout">
           <aside className="eval-sidebar">
             <h2>Questions</h2>
-            <p>{list ? `${list.reviewed} reviewed / ${list.total}` : "Loading progress..."}</p>
+            <p>{list ? `${list.reviewed} reviewed / ${list.total}` : listError ? "Progress unavailable." : "Loading progress..."}</p>
             <div className="eval-filters">
               <label>Status
                 <select value={reviewFilter} onChange={(event) => setReviewFilter(event.target.value)}>
@@ -322,7 +349,7 @@ export default function EvaluationPage() {
               </label>}
             </div>
             {listLoading && <p className="state">Loading questions...</p>}
-            {listError && <div className="alert alert-error" role="alert">{listError}</div>}
+            {listError && <div className="alert alert-error" role="alert">{listError} <button type="button" onClick={() => setRevision((value) => value + 1)}>Retry</button></div>}
             {list && list.unavailable_for_filter.length > 0 && <p className="alert">Not evaluated (no cached vectors): {list.unavailable_for_filter.join(", ")}</p>}
             {!listLoading && list?.questions.length === 0 && <p className="state">No questions match these filters.</p>}
             <div className="question-list">
@@ -341,26 +368,17 @@ export default function EvaluationPage() {
               <button type="button" onClick={() => move(1)}>Next</button>
               <span className="metadata">Alt+Left / Alt+Right; Ctrl+S to save</span>
             </div>
-            <fieldset className="variant-picker">
-              <legend>Compare up to 3 variants</legend>
-              {variantNames.map((variant) => (
-                <label key={variant}>
-                  <input type="checkbox" checked={variants.includes(variant)} disabled={!variants.includes(variant) && variants.length === 3} onChange={() => toggleVariant(variant)} /> {variant}
-                </label>
-              ))}
-            </fieldset>
-            <p className="metadata">Selecting dense/hybrid can create one paid query embedding per model if not cached. Corpus embeddings are never generated here.</p>
-            {detailLoading && <p className="state">Loading question and live results...</p>}
+            {detailLoading && <p className="state">Loading question and gold passages...</p>}
             {detailError && <div className="alert alert-error" role="alert">{detailError}</div>}
             {detail && (
               <>
                 <h2>{detail.question.id}: {detail.question.question}</h2>
                 <p className="metadata">{detail.question.type} · {detail.question.language} · {detail.question.ticker} · {detail.question.doc_type ?? "All document types"} · As of {detail.question.as_of_date ?? "unrestricted"} (Europe/Paris)</p>
-                {detail.question.gold_chunk_ids.length === 0 && <p className="alert">Empty-gold / abstention case: inspect the top scores and decide whether the corpus answers the question. No abstention threshold is applied.</p>}
+                {detail.question.gold_chunk_ids.length === 0 && <p className="alert">Empty-gold / abstention case: decide whether the corpus answers the question. You can optionally compare search results below. No abstention threshold is applied.</p>}
                 {detail.missing_gold_ids.length > 0 && <p className="alert">Gold passage not found in the index: {detail.missing_gold_ids.join(", ")}</p>}
                 <h3>Gold passages</h3>
                 <p className="metadata">A gold ID may group several passages. Rejecting that ID rejects the entire group; add a specific passage separately if only that passage is valid.</p>
-                {detail.gold.length === 0 && <p>No gold passages. Review the results below.</p>}
+                {detail.gold.length === 0 && <p>No gold passages. Use passage search to investigate.</p>}
                 {detail.gold.map((gold) => {
                   const original = detail.question.original_gold_ids.includes(gold.doc_id);
                   const rejected = original ? rejectedGold.includes(gold.doc_id) : !extraGold.includes(gold.doc_id);
@@ -385,9 +403,24 @@ export default function EvaluationPage() {
                   );
                 })}
                 <GoldSearch key={detail.question.id} ticker={detail.question.ticker} docType={detail.question.doc_type} asOf={detail.question.as_of_date} tickers={tickers} selected={extraGold} excluded={detail.question.original_gold_ids} onChange={setExtraGold} />
-                <h3>Live results</h3>
+                <h3>Optional: compare search methods</h3>
+                <p className="metadata">Gold labels describe valid answers independently of search methods. Compare methods only if it helps your review.</p>
+                <fieldset className="variant-picker">
+                  <legend>Choose up to 3 methods</legend>
+                  {variantNames.map((variant) => (
+                    <label key={variant}>
+                      <input type="checkbox" checked={variants.includes(variant)} disabled={!variants.includes(variant) && variants.length === 3} onChange={() => toggleVariant(variant)} /> {variant}
+                    </label>
+                  ))}
+                </fieldset>
+                <p className="metadata">Running dense/hybrid can create one paid query embedding per model if not cached. Corpus embeddings are never generated here.</p>
+                <button type="button" disabled={!variants.length || comparisonLoading} onClick={() => setComparisonRequest({ questionId: selectedId, variants: [...variants] })}>
+                  {comparisonLoading ? "Comparing..." : "Compare selected methods"}
+                </button>
+                {comparisonLoading && <p className="state">Loading comparison...</p>}
+                {comparisonError && <div className="alert alert-error" role="alert">{comparisonError}</div>}
                 <div className="variant-columns">
-                  {detail.variants.map((variant) => (
+                  {comparison?.variants.map((variant) => (
                     <section key={variant.variant} className="variant-column">
                       <h3>{variant.variant}</h3>
                       <p className="metadata">

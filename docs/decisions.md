@@ -389,3 +389,11 @@
   or add an evaluation service/database. Trade-offs: JSONL is transparent and
   preserves history, but the local UI is not a multi-user database; metrics can
   take minutes and variants with missing vectors cannot be fairly compared.
+
+## 028 - Review gold independently of search comparison
+- Context: gold passages describe valid evidence regardless of which retrieval
+  method might find them. Automatically loading rankings delayed label review.
+- Decision: load gold without ranking and run comparison only on request.
+  Keep passage search available to discover potential additional gold.
+- Alternative: always show a default ranking. Trade-off: reviewers must opt in
+  to comparison, but can review and save even if retrieval fails or is slow.

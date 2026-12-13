@@ -42,7 +42,8 @@ web/
 
 ## Réviser une question
 
-1. `EvaluationPage.tsx` charge la liste et les résultats de la question choisie.
+1. `EvaluationPage.tsx` charge la liste et les passages gold de la question,
+   sans lancer de recherche. La comparaison des méthodes est facultative.
 2. `GoldSearch.tsx` permet de rechercher un passage supplémentaire avec BM25.
 3. Le formulaire envoie le verdict au backend : il ajoute une ligne au journal
    sans modifier les labels initiaux. Les cases restent modifiables ensuite.
@@ -52,7 +53,7 @@ web/
 5. `EvalMetrics.tsx` affiche les métriques par type et langue. Les calculs de
    groupe utilisent uniquement les vecteurs de questions déjà en cache.
 
-Une variante dense/hybride sélectionnée pour une question peut créer un seul
+Une variante dense/hybride lancée pour une question peut créer un seul
 vecteur de question payant par modèle s'il n'est pas déjà en cache. Aucun
 vecteur du corpus n'est créé. Les métriques restent provisoires : les modèles
 ne couvrent pas les mêmes passages.
