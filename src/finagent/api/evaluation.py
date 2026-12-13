@@ -23,9 +23,10 @@ from finagent.api.eval_models import (
     Verdict,
     VerdictInput,
 )
-from finagent.api.service import RetrievalService
+from finagent.api.service import RetrievalService, _int, _string
 from finagent.retrieval.embeddings import (
     LARGE_MODEL,
+    QUERY_EMBEDDING_LOCK,
     SMALL_MODEL,
     EmbeddingCache,
     OpenAIEmbeddingProvider,
@@ -82,7 +83,9 @@ def _metric_values(values: list[tuple[float, float, float, float]]) -> MetricVal
     )
 
 
-def score_ranking(gold_ids: list[str], results: list[EvaluationResult]) -> tuple[float, ...]:
+def score_ranking(
+    gold_ids: list[str], results: list[EvaluationResult]
+) -> tuple[float, float, float, float]:
     """Score only explicit gold IDs, including manually accepted extras."""
     gold = set(gold_ids)
     if not gold:
@@ -220,12 +223,20 @@ class EvaluationService:
     def detail(self, question: QuestionSummary, variants: list[Variant]) -> QuestionDetail:
         gold = []
         missing = []
-        for gold_id in question.gold_chunk_ids:
+        for gold_id in dict.fromkeys(question.original_gold_ids + question.gold_chunk_ids):
+            rows = self.retrieval._rows_for_doc_id(gold_id)
+            if not rows.empty:
+                for chunk_id in rows["chunk_id"].astype(str).unique():
+                    chunk = self.retrieval.chunk_detail(chunk_id)
+                    if chunk is not None:
+                        chunk.doc_id = gold_id
+                        gold.append(chunk)
+                continue
             chunk = self.retrieval.chunk_detail(gold_id)
-            if chunk is None:
-                missing.append(gold_id)
-            else:
+            if chunk is not None:
                 gold.append(chunk)
+            else:
+                missing.append(gold_id)
         return QuestionDetail(
             question=question,
             gold=gold,
@@ -237,28 +248,29 @@ class EvaluationService:
         self, model: str, query: str, *, allow_paid: bool
     ) -> tuple[list[float] | None, str | None]:
         content_hash = hashlib.sha256(query.strip().encode("utf-8")).hexdigest()
-        cache = EmbeddingCache(self.retrieval.root / "data" / "cache" / "embeddings")
-        try:
-            vector = cache.get(model, content_hash)
-            if vector is not None:
-                return vector, None
-            if not allow_paid:
-                return (
-                    None,
-                    "Query vector not cached; no paid calls are made for metrics or filters.",
-                )
-            if not os.environ.get("OPENAI_API_KEY"):
-                return None, "Query vector not cached and OPENAI_API_KEY is missing."
-            provider = OpenAIEmbeddingProvider()
-            vectors, tokens = provider.embed(model, [query])
-            if len(vectors) != 1:
-                raise RuntimeError("Embedding provider did not return one query vector")
-            cache.put(model, content_hash, vectors[0])
-            cache.record_usage(model, tokens)
-            cache.commit()
-            return vectors[0], None
-        finally:
-            cache.close()
+        with QUERY_EMBEDDING_LOCK:
+            cache = EmbeddingCache(self.retrieval.root / "data" / "cache" / "embeddings")
+            try:
+                vector = cache.get(model, content_hash)
+                if vector is not None:
+                    return vector, None
+                if not allow_paid:
+                    return (
+                        None,
+                        "Query vector not cached; no paid calls are made for metrics or filters.",
+                    )
+                if not os.environ.get("OPENAI_API_KEY"):
+                    return None, "Query vector not cached and OPENAI_API_KEY is missing."
+                provider = OpenAIEmbeddingProvider()
+                vectors, tokens = provider.embed(model, [query])
+                if len(vectors) != 1:
+                    raise RuntimeError("Embedding provider did not return one query vector")
+                cache.put(model, content_hash, vectors[0])
+                cache.record_usage(model, tokens)
+                cache.commit()
+                return vectors[0], None
+            finally:
+                cache.close()
 
     def run_variants(
         self, question: QuestionSummary, variants: list[Variant], *, allow_paid: bool
@@ -291,12 +303,18 @@ class EvaluationService:
             for item in record.get("proposed_gold_chunk_ids", [])
         }
         gold_hashes = set()
+        gold_attachment_pages: set[tuple[str, int]] = set()
         for gold_id in question.gold_chunk_ids:
             rows = self.retrieval._rows_for_doc_id(gold_id)
             if rows.empty and not self.retrieval.chunks.empty:
                 rows = self.retrieval.chunks.loc[self.retrieval.chunks["chunk_id"].eq(gold_id)]
             if not rows.empty:
                 gold_hashes.update(rows["chunk_content_hash"].astype(str))
+                for row in rows.itertuples(index=False):
+                    attachment = _string(row.attachment_hash)
+                    page = _int(row.page_number)
+                    if attachment and page is not None:
+                        gold_attachment_pages.add((attachment, page))
 
         for variant in variants:
             model = (
@@ -358,14 +376,29 @@ class EvaluationService:
                     base.dense_rank = rank
                 hit = bool({base.doc_id, base.chunk_id} & set(question.gold_chunk_ids))
                 reason = None
-                rows = self.retrieval._rows_for_doc_id(base.doc_id)
+                rows = self.retrieval._rows_for_result(item)
                 if (
                     not hit
                     and not rows.empty
                     and str(rows.iloc[0]["chunk_content_hash"]) in gold_hashes
                 ):
                     reason = "Same content hash as a gold passage; review before accepting."
-                elif not hit and (base.doc_id in proposals or base.chunk_id in proposals):
+                elif not hit and not rows.empty:
+                    attachment = _string(rows.iloc[0]["attachment_hash"])
+                    page = _int(rows.iloc[0]["page_number"])
+                    if (
+                        attachment
+                        and page is not None
+                        and (attachment, page) in gold_attachment_pages
+                    ):
+                        reason = (
+                            "Same attachment and page as a gold passage; review before accepting."
+                        )
+                if (
+                    not hit
+                    and not reason
+                    and (base.doc_id in proposals or base.chunk_id in proposals)
+                ):
                     reason = "Unreviewed equivalent-gold proposal."
                 results.append(
                     EvaluationResult(**base.model_dump(), gold_hit=hit, equivalent_reason=reason)

@@ -74,7 +74,7 @@ def bm25_search(chunks: pd.DataFrame, query: str, limit: int = 10) -> list[dict[
         if score:
             scores.append((score, index))
     scores.sort(key=lambda item: (-item[0], int(chunks.index[item[1]])))
-    return _aggregate(scores[: limit * 5], chunks, limit, "bm25")
+    return _aggregate(scores, chunks, limit, "bm25")
 
 
 def dense_search(
@@ -101,7 +101,7 @@ def dense_search(
         if norm:
             scores.append((float(np.dot(vector, query) / (norm * query_norm)), index))
     scores.sort(key=lambda item: (-item[0], int(chunks.index[item[1]])))
-    return _aggregate(scores[: limit * 5], chunks, limit, "dense")
+    return _aggregate(scores, chunks, limit, "dense")
 
 
 def reciprocal_rank_fusion(
@@ -151,6 +151,7 @@ def _aggregate(
             if existing is None or score > float(existing["score"]):
                 grouped[parent_id] = {
                     "doc_id": parent_id,
+                    "chunk_id": row["chunk_id"],
                     "source_type": row["source_type"],
                     "ticker": row["ticker"],
                     "doc_type": row["doc_type"],

@@ -20,6 +20,7 @@ from finagent.api.models import (
     TickerSummary,
 )
 from finagent.retrieval.embeddings import (
+    QUERY_EMBEDDING_LOCK,
     SMALL_MODEL,
     EmbeddingCache,
     OpenAIEmbeddingProvider,
@@ -281,27 +282,26 @@ class RetrievalService:
         return path
 
     def _get_cached_or_new_query_vector(self, query: str) -> list[float] | None:
-        cache = EmbeddingCache(self.root / "data/cache/embeddings")
-        query_hash = hashlib.sha256(query.strip().encode("utf-8")).hexdigest()
-        vector = cache.get(SMALL_MODEL, query_hash)
-        if vector is not None:
-            cache.close()
-            return vector
-        try:
-            provider = OpenAIEmbeddingProvider()
-            vectors, prompt_tokens = provider.embed(SMALL_MODEL, [query])
-            if not vectors:
-                cache.close()
+        with QUERY_EMBEDDING_LOCK:
+            cache = EmbeddingCache(self.root / "data/cache/embeddings")
+            try:
+                query_hash = hashlib.sha256(query.strip().encode("utf-8")).hexdigest()
+                vector = cache.get(SMALL_MODEL, query_hash)
+                if vector is not None:
+                    return vector
+                provider = OpenAIEmbeddingProvider()
+                vectors, prompt_tokens = provider.embed(SMALL_MODEL, [query])
+                if not vectors:
+                    return None
+                vector = vectors[0]
+                cache.put(SMALL_MODEL, query_hash, vector)
+                cache.record_usage(SMALL_MODEL, prompt_tokens)
+                cache.commit()
+                return vector
+            except RuntimeError:
                 return None
-            vector = vectors[0]
-            cache.put(SMALL_MODEL, query_hash, vector)
-            cache.record_usage(SMALL_MODEL, prompt_tokens)
-            cache.commit()
-            cache.close()
-            return vector
-        except RuntimeError:
-            cache.close()
-            return None
+            finally:
+                cache.close()
 
     def _collapse_exact_duplicates(
         self,
@@ -310,8 +310,7 @@ class RetrievalService:
         collapsed: list[dict[str, object]] = []
         seen: set[str] = set()
         for result in ranked:
-            doc_id = str(result["doc_id"])
-            rows = self._rows_for_doc_id(doc_id)
+            rows = self._rows_for_result(result)
             if rows.empty:
                 continue
             hash_value = str(rows.iloc[0]["chunk_content_hash"])
@@ -320,6 +319,14 @@ class RetrievalService:
             seen.add(hash_value)
             collapsed.append(result)
         return collapsed
+
+    def _rows_for_result(self, result: dict[str, object]) -> pd.DataFrame:
+        chunk_id = _string(result.get("chunk_id"))
+        if chunk_id and not self.chunks.empty:
+            rows = self.chunks.loc[self.chunks["chunk_id"].astype(str).eq(chunk_id)]
+            if not rows.empty:
+                return rows
+        return self._rows_for_doc_id(str(result["doc_id"]))
 
     def _rows_for_doc_id(self, doc_id: str) -> pd.DataFrame:
         if self.chunks.empty:
@@ -351,14 +358,33 @@ class RetrievalService:
         self._ensure_row_indexes()
         assert self._hash_rows is not None
         hash_rows = self.chunks.loc[self._hash_rows.get(hash_value, [])]
+        source_rows = (
+            self.sources.loc[self.sources["chunk_id"].isin(hash_rows["chunk_id"])]
+            if not self.sources.empty
+            else pd.DataFrame()
+        )
+        indexed_source_ids = (
+            set(source_rows["source_record_id"].dropna().astype(str))
+            if not source_rows.empty
+            else set()
+        )
         for hash_row in hash_rows.itertuples(index=False):
             parent_ids = _parse_parents(hash_row.parent_chunk_ids)
-            if not parent_ids:
-                continue
-            filing_id = parent_ids[0].split("#p", 1)[0]
-            source_url = str(hash_row.source_url or "")
-            key = (filing_id, source_url)
-            aliases[key] = Alias(filing_id=filing_id, source_url=source_url)
+            for parent_id in parent_ids:
+                filing_id = parent_id.split("#p", 1)[0]
+                if filing_id in indexed_source_ids:
+                    continue
+                source_url = _string(hash_row.source_url) or ""
+                key = (filing_id, source_url)
+                aliases[key] = Alias(filing_id=filing_id, source_url=source_url)
+        if not source_rows.empty:
+            for source_row in source_rows.itertuples(index=False):
+                filing_id = _string(source_row.source_record_id)
+                source_url = _string(source_row.source_url) or ""
+                if filing_id:
+                    aliases[(filing_id, source_url)] = Alias(
+                        filing_id=filing_id, source_url=source_url
+                    )
         if not aliases:
             filing_id = str(row["source_locator"]).split("#", 1)[0]
             aliases[(filing_id, str(row["source_url"]))] = Alias(
@@ -393,7 +419,7 @@ class RetrievalService:
 
     def _to_search_result(self, result: dict[str, object]) -> SearchResult:
         doc_id = str(result["doc_id"])
-        rows = self._rows_for_doc_id(doc_id)
+        rows = self._rows_for_result(result)
         if rows.empty:
             row = result
         else:

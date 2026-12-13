@@ -12,6 +12,8 @@ from finagent.retrieval.embeddings import EmbeddingCache, embed_uncached
 from finagent.retrieval.ingestion import build_deferred_esef_corpus
 from finagent.retrieval.models import ChunkSource, RetrievalChunk
 from finagent.retrieval.search import (
+    bm25_search,
+    dense_search,
     parse_as_of,
     prefilter_chunks,
     reciprocal_rank_fusion,
@@ -163,6 +165,41 @@ def test_rrf_uses_per_path_ranks():
     assert [row["doc_id"] for row in fused] == ["a", "b"]
     assert fused[0]["bm25_rank"] == 1
     assert fused[0]["dense_rank"] is None
+
+
+def test_search_finds_distinct_parents_beyond_many_passages_of_one_parent():
+    rows = []
+    for index in range(13):
+        rows.append(
+            {
+                "chunk_id": f"chunk-{index}",
+                "chunk_content_hash": f"hash-{index}",
+                "parent_chunk_ids": '["parent-1"]' if index < 12 else '["parent-2"]',
+                "source_type": "filing",
+                "ticker": "AI.PA",
+                "doc_type": "results_release",
+                "published_at": None,
+                "language": "en",
+                "page_number": 1,
+                "source_url": "https://example.test/report.pdf",
+                "source_locator": "filing",
+                "text": "revenue " * (8 if index < 12 else 1),
+            }
+        )
+    chunks = pd.DataFrame(rows)
+    embeddings = pd.DataFrame(
+        [
+            {
+                "chunk_content_hash": f"hash-{index}",
+                "vector": [1.0, 0.0] if index < 12 else [0.8, 0.6],
+            }
+            for index in range(13)
+        ]
+    )
+    bm25 = bm25_search(chunks, "revenue", limit=2)
+    dense = dense_search(chunks, embeddings, [1.0, 0.0], limit=2)
+    assert [result["doc_id"] for result in bm25] == ["parent-1", "parent-2"]
+    assert [result["doc_id"] for result in dense] == ["parent-1", "parent-2"]
 
 
 def test_embedding_cache_reuses_exact_text(tmp_path):

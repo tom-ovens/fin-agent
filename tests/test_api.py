@@ -1,5 +1,7 @@
 import hashlib
 import json
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pandas as pd
 from fastapi.testclient import TestClient
@@ -155,6 +157,20 @@ def test_bm25_filters_duplicate_aliases_and_pdf_anchor(tmp_path):
     assert {alias["filing_id"] for alias in result["also_in"]} == {"MC.PA:filing-b"}
 
 
+def test_search_returns_the_best_passage_for_a_parent(tmp_path):
+    service = _fixture_service(tmp_path)
+    service.chunks.loc[1, "parent_chunk_ids"] = '["MC.PA:filing-a#p3"]'
+    service.chunks.loc[1, "chunk_content_hash"] = "different-hash"
+    service.chunks.loc[1, "text"] = "Distinctive passage needleword."
+    client = TestClient(create_app(root=tmp_path, service=service))
+    result = client.get("/search", params={"q": "needleword", "ticker": "MC.PA"}).json()["results"][
+        0
+    ]
+    assert result["doc_id"] == "MC.PA:filing-a#p3"
+    assert result["chunk_id"] == "chunk:b"
+    assert result["snippet"] == "Distinctive passage needleword."
+
+
 def test_local_pdf_source_opens_through_api_with_page_anchor(tmp_path):
     service = _fixture_service(tmp_path)
     filings_dir = tmp_path / "data" / "raw" / "filings"
@@ -247,6 +263,25 @@ def test_chunk_detail_accepts_representative_chunk_id(tmp_path):
     assert detail_response.json()["text"] == "LVMH chiffre d'affaires 2025."
 
 
+def test_chunk_detail_includes_all_source_aliases(tmp_path):
+    service = _fixture_service(tmp_path)
+    service.sources.loc[len(service.sources)] = {
+        "chunk_id": "chunk:a",
+        "source_record_id": "MC.PA:filing-alias",
+        "ticker": "MC.PA",
+        "isin": "FR0000121014",
+        "doc_type": "results_release",
+        "published_at": pd.Timestamp("2026-05-01T22:30:00Z"),
+        "source_url": "https://example.test/alias.pdf",
+        "source_locator": "MC.PA:filing-alias#p3",
+    }
+    client = TestClient(create_app(root=tmp_path, service=service))
+    aliases = client.get("/chunks/chunk:a").json()["also_in"]
+    assert {(alias["filing_id"], alias["source_url"]) for alias in aliases} >= {
+        ("MC.PA:filing-alias", "https://example.test/alias.pdf")
+    }
+
+
 def test_chunk_detail_not_found(tmp_path):
     app = create_app(root=tmp_path, service=_fixture_service(tmp_path))
     client = TestClient(app)
@@ -302,6 +337,11 @@ def test_eval_verdicts_are_append_only_latest_wins_and_keep_pilot(tmp_path):
     result = client.get("/eval/questions").json()["questions"][0]
     assert result["gold_chunk_ids"] == ["MC.PA:filing-b#p3"]
     assert result["reviewed"]
+    detail = client.get("/eval/questions/pilot-01").json()
+    assert {gold["doc_id"] for gold in detail["gold"]} == {
+        "MC.PA:filing-a#p3",
+        "MC.PA:filing-b#p3",
+    }
     verdict["accepted_extra_gold_ids"] = []
     verdict["rejected_gold_ids"] = []
     verdict["verdict"] = "gold OK"
@@ -368,6 +408,46 @@ def test_eval_detail_flags_gold_and_unconfirmed_equivalent(tmp_path):
     assert "Same content hash" in results["MC.PA:filing-b#p3"]["equivalent_reason"]
 
 
+def test_eval_gold_parent_shows_each_indexed_passage(tmp_path):
+    client, service, _ = _eval_client(tmp_path)
+    service.chunks.loc[1, "parent_chunk_ids"] = '["MC.PA:filing-a#p3"]'
+    service.chunks.loc[1, "text"] = "Second passage from the same parent."
+    detail = client.get("/eval/questions/pilot-01").json()
+    assert {gold["chunk_id"] for gold in detail["gold"]} == {"chunk:a", "chunk:b"}
+    assert {gold["doc_id"] for gold in detail["gold"]} == {"MC.PA:filing-a#p3"}
+
+
+def test_eval_can_accept_one_passage_when_rejecting_its_parent(tmp_path):
+    client, service, _ = _eval_client(tmp_path)
+    service.chunks.loc[1, "parent_chunk_ids"] = '["MC.PA:filing-a#p3"]'
+    service.chunks.loc[0, "text"] = "An unrelated passage."
+    service.chunks.loc[1, "text"] = "chiffre affaires"
+    response = client.post(
+        "/eval/verdicts",
+        json={
+            "question_id": "pilot-01",
+            "verdict": "other passage also valid",
+            "reviewer": "reviewer",
+            "accepted_extra_gold_ids": ["chunk:b"],
+            "rejected_gold_ids": ["MC.PA:filing-a#p3"],
+        },
+    )
+    assert response.status_code == 201
+    result = client.get("/eval/questions/pilot-01").json()["variants"][0]["results"][0]
+    assert result["chunk_id"] == "chunk:b"
+    assert result["gold_hit"]
+    assert client.get("/eval/metrics").json()["variants"][0]["overall"]["hit1"] == 1
+
+
+def test_eval_detail_flags_duplicate_attachment_on_same_page(tmp_path):
+    client, service, _ = _eval_client(tmp_path)
+    service.chunks.loc[1, "chunk_content_hash"] = "different-text-hash"
+    service.chunks.loc[1, "attachment_hash"] = "hash-a"
+    detail = client.get("/eval/questions/pilot-01").json()
+    results = {item["doc_id"]: item for item in detail["variants"][0]["results"]}
+    assert "Same attachment and page" in results["MC.PA:filing-b#p3"]["equivalent_reason"]
+
+
 def test_eval_metrics_are_cache_only_and_report_missing_vectors(tmp_path, monkeypatch):
     client, service, _ = _eval_client(tmp_path)
     service.embeddings = pd.DataFrame(
@@ -405,6 +485,40 @@ def test_eval_metrics_reuse_cached_query_without_api_key(tmp_path, monkeypatch):
     result = client.get("/eval/metrics", params={"variants": "dense_small"}).json()["variants"][0]
     assert result["overall"]["n"] == 1
     assert result["unavailable_question_ids"] == []
+
+
+def test_eval_concurrent_query_embedding_is_cached_once(tmp_path, monkeypatch):
+    client, service, _ = _eval_client(tmp_path)
+    evaluation = client.app.state.evaluation_service
+    calls = []
+
+    def embed(provider, model, texts):
+        calls.append((model, texts))
+        time.sleep(0.05)
+        return [[1.0, 0.0]], 2
+
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture-key")
+    monkeypatch.setattr(OpenAIEmbeddingProvider, "embed", embed)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(
+            executor.map(
+                lambda _: evaluation._query_vector(
+                    SMALL_MODEL, "concurrent query", allow_paid=True
+                ),
+                range(2),
+            )
+        )
+    assert results == [([1.0, 0.0], None), ([1.0, 0.0], None)]
+    assert len(calls) == 1
+    calls.clear()
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        review = executor.submit(
+            evaluation._query_vector, SMALL_MODEL, "shared query", allow_paid=True
+        )
+        search = executor.submit(service._get_cached_or_new_query_vector, "shared query")
+        assert review.result() == ([1.0, 0.0], None)
+        assert search.result() == [1.0, 0.0]
+    assert len(calls) == 1
 
 
 def test_eval_metrics_use_current_gold_and_correct_ranking_math(tmp_path, monkeypatch):

@@ -3,6 +3,7 @@
 import json
 import os
 import sqlite3
+import threading
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -12,6 +13,7 @@ from finagent.retrieval.models import ChunkEmbedding
 
 SMALL_MODEL = "text-embedding-3-small"
 LARGE_MODEL = "text-embedding-3-large"
+QUERY_EMBEDDING_LOCK = threading.Lock()
 
 
 class EmbeddingProvider(Protocol):
