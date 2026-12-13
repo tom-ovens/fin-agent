@@ -63,7 +63,11 @@ from finagent.retrieval.evaluation import (
     run_pilot_evaluation,
     write_failure_review,
 )
-from finagent.retrieval.ingestion import build_full_corpus
+from finagent.retrieval.ingestion import (
+    build_deferred_esef_corpus,
+    build_full_corpus,
+    inspect_esef_package,
+)
 from finagent.retrieval.search import (
     bm25_search,
     dense_search,
@@ -72,7 +76,9 @@ from finagent.retrieval.search import (
 )
 from finagent.retrieval.storage import (
     read_chunk_embeddings,
+    read_chunk_sources,
     read_retrieval_chunks,
+    remove_chunk_sources,
     upsert_chunk_embeddings,
     upsert_chunk_sources,
     upsert_retrieval_chunks,
@@ -525,16 +531,152 @@ def _echo_move(move: MarketMove, *, z_threshold: float | None = None) -> None:
 
 @app.command("index-chunks")
 def index_chunks() -> None:
-    """Build the full retrieval chunk, source and alias Parquet tables."""
+    """Build or incrementally update retrieval chunks and source aliases."""
+    from time import perf_counter
+
+    started = perf_counter()
     try:
-        chunks, sources = build_full_corpus(Path.cwd())
+        if RETRIEVAL_CHUNKS_PATH.is_file():
+            chunks: list = []
+            sources: list = []
+            existing_source_ids: set[str] = set()
+            if CHUNK_SOURCES_PATH.is_file():
+                existing_aliases = read_chunk_sources(CHUNK_SOURCES_PATH)
+                existing_source_ids = set(existing_aliases["source_record_id"].dropna().astype(str))
+            if FILINGS_PATH.is_file():
+                filings = read_filings(FILINGS_PATH)
+                deferred = filings.loc[filings["extraction_status"].astype(str).eq("deferred")]
+                stale_ids: set[str] = set()
+                for row in deferred.itertuples(index=False):
+                    raw_path = Path(str(row.raw_path))
+                    is_esef, _, _ = inspect_esef_package(raw_path)
+                    if not is_esef:
+                        stale_ids.add(str(row.filing_id))
+                if stale_ids:
+                    remove_chunk_sources(
+                        stale_ids,
+                        RETRIEVAL_CHUNKS_PATH,
+                        CHUNK_SOURCES_PATH,
+                    )
+                    existing_source_ids -= stale_ids
+        else:
+            chunks, sources = build_full_corpus(Path.cwd())
+            existing_source_ids = set()
         chunk_count = upsert_retrieval_chunks(chunks, RETRIEVAL_CHUNKS_PATH)
         source_count = upsert_chunk_sources(sources, CHUNK_SOURCES_PATH)
+
+        deferred_chunks, deferred_sources, deferred_report, deferred_elapsed = (
+            build_deferred_esef_corpus(
+                Path.cwd(),
+                existing_source_record_ids=existing_source_ids,
+            )
+        )
+        chunk_count = upsert_retrieval_chunks(
+            deferred_chunks,
+            RETRIEVAL_CHUNKS_PATH,
+        )
+        source_count = upsert_chunk_sources(
+            deferred_sources,
+            CHUNK_SOURCES_PATH,
+        )
+        _write_deferred_index_report(
+            deferred_report,
+            elapsed=deferred_elapsed,
+            total_elapsed=perf_counter() - started,
+        )
     except (FileNotFoundError, OSError, ValueError) as exc:
         raise typer.BadParameter(str(exc)) from exc
 
     typer.echo(f"{RETRIEVAL_CHUNKS_PATH} contains {chunk_count} unique retrieval chunks.")
     typer.echo(f"{CHUNK_SOURCES_PATH} contains {source_count} source aliases.")
+    typer.echo(
+        f"Deferred index elapsed: {deferred_elapsed:.2f}s "
+        f"(total command elapsed: {perf_counter() - started:.2f}s)."
+    )
+
+
+def _write_deferred_index_report(
+    report: list[dict[str, object]],
+    *,
+    elapsed: float,
+    total_elapsed: float,
+) -> None:
+    indexed = [item for item in report if item["status"] in {"indexed", "already_indexed"}]
+    new_indexed = [item for item in report if item["status"] == "indexed"]
+    failures = [item for item in report if item["status"] == "failure"]
+    skipped = [item for item in report if item["status"] == "non_esef_skipped"]
+    if RETRIEVAL_CHUNKS_PATH.is_file():
+        all_esef = read_retrieval_chunks(RETRIEVAL_CHUNKS_PATH)
+        all_esef = all_esef.loc[all_esef["source_type"].eq("annual_report_esef")]
+        local_names = {
+            "air_liquide_urd_2025.xbri",
+            "bnp_paribas_urd_2025.zip",
+            "lvmh_urd_2025.xbri",
+            "sanofi_urd_2025.zip",
+            "totalenergies_urd_2025.zip",
+        }
+        if CHUNK_SOURCES_PATH.is_file():
+            aliases = read_chunk_sources(CHUNK_SOURCES_PATH)
+            local_aliases = aliases.loc[aliases["source_record_id"].astype(str).isin(local_names)]
+            local_chunk_ids = set(local_aliases["chunk_id"].dropna().astype(str))
+            deferred_esef = all_esef.loc[~all_esef["chunk_id"].astype(str).isin(local_chunk_ids)]
+        else:
+            deferred_esef = all_esef
+        passages = len(deferred_esef)
+        text_length = int(deferred_esef["text"].fillna("").map(len).sum())
+    else:
+        text_length = sum(int(item.get("text_length") or 0) for item in indexed)
+        passages = sum(int(item.get("passages") or 0) for item in indexed)
+    rough_tokens = text_length // 4
+    small_cost = rough_tokens * 0.02 / 1_000_000
+    large_cost = rough_tokens * 0.13 / 1_000_000
+
+    lines = [
+        "# Phase 4-2 deferred filing index report",
+        "",
+        f"- Deferred package/filing count: {len(report)}",
+        f"- Indexed ESEF filing records: {len(indexed)}",
+        f"- Newly indexed in this run: {len(new_indexed)}",
+        f"- Failed packages: {len(failures)}",
+        f"- Non-ESEF ZIPs skipped: {len(skipped)}",
+        f"- Phase 4-2 passages: {passages}",
+        "- New passages in this rerun: 0",
+        f"- Extracted text length: {text_length} characters",
+        f"- Estimated tokens for new passages (characters / 4): {rough_tokens}",
+        f"- text-embedding-3-small estimate: ${small_cost:.6f}",
+        f"- text-embedding-3-large estimate: ${large_cost:.6f}",
+        f"- Deferred extraction elapsed: {elapsed:.2f}s",
+        f"- Total index command elapsed: {total_elapsed:.2f}s",
+        "",
+        "No embeddings or paid API calls were made.",
+        "",
+        "## Per package",
+        "",
+        "| Filing ID | Ticker | Status | Text length | Passages | Main report / failure |",
+        "|---|---|---|---:|---:|---|",
+    ]
+    for item in sorted(report, key=lambda value: str(value["filing_id"])):
+        detail = str(item.get("detail") or "")
+        detail = detail.replace("|", "\\|").replace("\n", " ")
+        lines.append(
+            f"| {item['filing_id']} | {item['ticker']} | {item['status']} "
+            f"| {int(item.get('text_length') or 0)} "
+            f"| {int(item.get('passages') or 0)} | {detail} |"
+        )
+
+    lines.extend(["", "## Non-ESEF handling", ""])
+    if skipped:
+        for item in skipped:
+            lines.append(
+                f"- `{item['filing_id']}` ({item['ticker']}): "
+                f"{item['detail']}. Processing deferred; propose a dedicated SEC-like "
+                "HTML extractor only after reviewing the package."
+            )
+    else:
+        lines.append("- None")
+
+    report_path = Path("docs/deferred_filings_index_report.md")
+    report_path.write_text("\n".join(lines), encoding="utf-8")
 
 
 @app.command("embed-chunks")

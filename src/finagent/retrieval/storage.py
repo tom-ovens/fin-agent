@@ -118,6 +118,32 @@ def read_chunk_embeddings(path: Path) -> pd.DataFrame:
     return pd.read_parquet(path)
 
 
+def remove_chunk_sources(
+    source_record_ids: set[str],
+    chunks_path: Path,
+    sources_path: Path,
+) -> tuple[int, int]:
+    """Remove source aliases and chunks no longer referenced by any alias."""
+
+    removed_sources = 0
+    removed_chunks = 0
+    if sources_path.is_file():
+        sources = pd.read_parquet(sources_path)
+        mask = sources["source_record_id"].astype(str).isin(source_record_ids)
+        removed_sources = int(mask.sum())
+        retained_sources = sources.loc[~mask].copy()
+        _write_parquet_atomically(retained_sources, sources_path)
+
+        if chunks_path.is_file():
+            chunks = pd.read_parquet(chunks_path)
+            retained_chunk_ids = set(retained_sources["chunk_id"].dropna().astype(str))
+            mask = ~chunks["chunk_id"].astype(str).isin(retained_chunk_ids)
+            removed_chunks = int(mask.sum())
+            retained_chunks = chunks.loc[~mask].copy()
+            _write_parquet_atomically(retained_chunks, chunks_path)
+    return removed_sources, removed_chunks
+
+
 def _chunk_row(chunk: RetrievalChunk) -> dict[str, object]:
     row = chunk.model_dump(mode="json")
     row["parent_chunk_ids"] = row["parent_chunk_ids"]

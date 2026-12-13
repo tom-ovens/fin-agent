@@ -1,3 +1,4 @@
+import zipfile
 from datetime import UTC, date, datetime
 
 import pandas as pd
@@ -8,6 +9,7 @@ from finagent.retrieval.chunker import (
     is_low_text,
 )
 from finagent.retrieval.embeddings import EmbeddingCache, embed_uncached
+from finagent.retrieval.ingestion import build_deferred_esef_corpus
 from finagent.retrieval.models import ChunkSource, RetrievalChunk
 from finagent.retrieval.search import (
     parse_as_of,
@@ -170,3 +172,115 @@ def test_embedding_cache_reuses_exact_text(tmp_path):
 
     assert len(first) == len(second) == 1
     assert first[0].vector == [0.1, 0.2]
+
+
+def test_deferred_esef_indexes_fixture_and_leaves_non_esef_skipped(tmp_path):
+    data = tmp_path / "data"
+    raw = data / "raw" / "filings"
+    parquet = data / "parquet"
+    raw.mkdir(parents=True)
+    parquet.mkdir(parents=True)
+
+    esef_path = raw / "fixture_esef.zip"
+    xhtml = (
+        '<html xmlns:ix="http://www.xbrl.org/2013/inlineXBRL">'
+        "<head><title>Fixture report</title></head>"
+        "<body><h1>Financial statements</h1>"
+        "<table><tr><th>Revenue</th><td>100</td></tr></table>"
+        "</body></html>"
+    )
+    with zipfile.ZipFile(esef_path, "w") as archive:
+        archive.writestr("META-INF/test.xml", "<test />")
+        archive.writestr("reports/fixture.xhtml", xhtml)
+
+    non_esef_path = raw / "fixture_non_esef.zip"
+    with zipfile.ZipFile(non_esef_path, "w") as archive:
+        archive.writestr("fixture.htm", "<html><body><p>SEC-style HTML</p></body></html>")
+        archive.writestr("fixture_pre.xml", "<xbrl />")
+
+    filings = pd.DataFrame(
+        [
+            {
+                "filing_id": "FIXTURE:esef",
+                "ticker": "AI.PA",
+                "isin": "FR0000120073",
+                "extraction_status": "deferred",
+                "raw_path": str(esef_path),
+                "attachment_url": "https://example.test/esef.zip",
+                "published_at": pd.Timestamp("2026-03-01T12:00:00Z"),
+                "reporting_period": "FY2025",
+            },
+            {
+                "filing_id": "FIXTURE:non-esef",
+                "ticker": "SAN.PA",
+                "isin": "FR0000120578",
+                "extraction_status": "deferred",
+                "raw_path": str(non_esef_path),
+                "attachment_url": "https://example.test/non-esef.zip",
+                "published_at": pd.Timestamp("2026-03-01T12:00:00Z"),
+                "reporting_period": "FY2025",
+            },
+        ]
+    )
+    filings.to_parquet(parquet / "filings.parquet", index=False)
+
+    chunks, sources, report, elapsed = build_deferred_esef_corpus(tmp_path)
+
+    assert elapsed >= 0
+    assert chunks
+    assert sources
+    assert all(chunk.source_type == "annual_report_esef" for chunk in chunks)
+    assert {item["filing_id"] for item in report} == {
+        "FIXTURE:esef",
+        "FIXTURE:non-esef",
+    }
+    by_id = {item["filing_id"]: item for item in report}
+    assert by_id["FIXTURE:esef"]["status"] == "indexed"
+    assert by_id["FIXTURE:non-esef"]["status"] == "non_esef_skipped"
+    assert by_id["FIXTURE:esef"]["text_length"] > 0
+    assert by_id["FIXTURE:esef"]["passages"] > 0
+
+
+def test_deferred_esef_second_run_is_incremental(tmp_path):
+    data = tmp_path / "data"
+    raw = data / "raw" / "filings"
+    parquet = data / "parquet"
+    raw.mkdir(parents=True)
+    parquet.mkdir(parents=True)
+    package = raw / "fixture_esef.zip"
+    with zipfile.ZipFile(package, "w") as archive:
+        archive.writestr(
+            "META-INF/test.xml",
+            "<test />",
+        )
+        archive.writestr(
+            "reports/fixture.xhtml",
+            '<html xmlns:ix="http://www.xbrl.org/2013/inlineXBRL">'
+            "<body><h1>Fixture</h1><table><tr><td>Value</td></tr></table></body></html>",
+        )
+    pd.DataFrame(
+        [
+            {
+                "filing_id": "FIXTURE:esef",
+                "ticker": "AI.PA",
+                "isin": "FR0000120073",
+                "extraction_status": "deferred",
+                "raw_path": str(package),
+                "attachment_url": "https://example.test/esef.zip",
+                "published_at": pd.Timestamp("2026-03-01T12:00:00Z"),
+                "reporting_period": "FY2025",
+            }
+        ]
+    ).to_parquet(parquet / "filings.parquet", index=False)
+
+    first_chunks, first_sources, first_report, _ = build_deferred_esef_corpus(tmp_path)
+    second_chunks, second_sources, second_report, _ = build_deferred_esef_corpus(
+        tmp_path,
+        existing_source_record_ids={"FIXTURE:esef"},
+    )
+
+    assert len(first_chunks) == len(first_sources) >= 1
+    assert first_report[0]["status"] == "indexed"
+    assert second_chunks == []
+    assert second_sources == []
+    assert second_report[0]["status"] == "already_indexed"
