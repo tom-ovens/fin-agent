@@ -10,5 +10,6 @@ data/parquet/
 data/cache/embeddings/
 web/node_modules/
 web/dist/
+*.tsbuildinfo
 *.duckdb
 .DS_Store

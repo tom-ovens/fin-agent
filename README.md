@@ -150,6 +150,30 @@ but not processed. The report is written to
 [`docs/deferred_filings_index_report.md`](docs/deferred_filings_index_report.md).
 No embeddings are generated during this step.
 
+## Run the search demo
+
+Windows PowerShell: start the backend first, then the frontend in a second
+terminal.
+
+Backend:
+
+```powershell
+uv run finagent serve
+```
+
+Frontend:
+
+```powershell
+$env:Path = "C:\Program Files\nodejs;" + $env:Path
+Set-Location web
+npm install
+npm run dev
+```
+
+Open `http://127.0.0.1:5173`. The backend listens only on
+`127.0.0.1:8000`. Dense and hybrid search use the existing cached pilot vectors;
+without enough coverage or `OPENAI_API_KEY`, the API falls back to BM25.
+
 ## Status
 - [ ] Phase 1: universe + prices/volumes + data quality
 - [x] Phase 2: Marketaux + RSS news connectors and entity tagging

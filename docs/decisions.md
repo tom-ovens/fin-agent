@@ -346,3 +346,16 @@
   exactly same indexed corpus. Small-vs-large can then be compared fairly.
 - Phase 4-2 is index-only: process 37 deferred ESEF packages, leave the 1
   non-ESEF ZIP unprocessed, and make no paid API call or embedding.
+
+## 025 - FastAPI and TypeScript for the phase 5 search demo
+- Context: the project needed one local, user-operated screen to search the
+  existing corpus without entering agent or evaluation workflows yet.
+- Decision: use FastAPI for typed read-only HTTP endpoints and React with Vite
+  and strict TypeScript for the local web frontend. Keep the backend on
+  `127.0.0.1:8000` and restrict CORS to `http://localhost:5173`.
+- Alternatives: server-rendered HTML, a notebook-only demo, or adding a UI
+  component library.
+- Trade-offs: FastAPI gives typed Pydantic models and an easy future evaluation
+  API; React/Vite gives a clean beginner-readable base for later screens.
+  This one-screen demo is intentionally not the evaluation UI or the full
+  agent, and BM25 performance remains measured before further product features.
