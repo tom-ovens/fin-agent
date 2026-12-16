@@ -1,4 +1,5 @@
 from datetime import date, timedelta
+from math import sqrt
 
 import pandas as pd
 import pytest
@@ -33,6 +34,14 @@ def test_daily_move_requires_60_prior_returns_before_scoring():
     assert current.change_unit == "percent"
     assert current.change > 4.9
     assert current.z_score is not None and current.z_score > 2
+    assert current.z_score == pytest.approx((5 - 1.5) / sqrt(15 / 59))
+    future = pd.concat(
+        [prices, _stock_prices([100000], start=target_date + timedelta(days=1))],
+        ignore_index=True,
+    )
+    assert compute_daily_moves(future, pd.DataFrame(), [], target_date)[0].z_score == pytest.approx(
+        current.z_score
+    )
 
 
 def test_daily_move_uses_previous_observed_close_across_missing_days():

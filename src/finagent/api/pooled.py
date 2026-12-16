@@ -2,6 +2,7 @@
 
 import hashlib
 import math
+import threading
 from collections import defaultdict
 from datetime import UTC, datetime
 from typing import Literal
@@ -14,6 +15,7 @@ from finagent.api.evaluation import EvaluationService, _append_jsonl, _read_json
 from finagent.api.models import Alias, ChunkDetail
 
 Label = Literal["yes", "partial", "no", "wrong_scope"]
+_QUICK_QUEUE_LOCK = threading.Lock()
 
 
 class PoolRequest(BaseModel):
@@ -93,6 +95,31 @@ class NextPassage(BaseModel):
     judged: int
     total: int
     content_hash: str | None
+    passage: ChunkDetail | None
+    source: Literal["pool", "manual"] | None
+
+
+class QuickReviewItem(BaseModel):
+    question_id: str
+    content_hash: str
+    pool_id: str
+
+
+class QuickReviewQueue(BaseModel):
+    created_at: datetime
+    selection: Literal["round-robin-type-question-sha256-v1"]
+    target: int
+    seconds_per_passage: int
+    items: list[QuickReviewItem]
+
+
+class QuickReviewNext(BaseModel):
+    total: int
+    judged: int
+    seconds_per_passage: int
+    question: QuestionSummary | None
+    content_hash: str | None
+    skip_token: str | None
     passage: ChunkDetail | None
     source: Literal["pool", "manual"] | None
 
@@ -325,6 +352,124 @@ class PoolService:
                 )
             )
         return result
+
+    def quick_queue(self) -> QuickReviewQueue | None:
+        records = _read_jsonl(self.directory / "quick_review.jsonl")
+        return QuickReviewQueue.model_validate(records[-1]) if records else None
+
+    def create_quick_queue(self) -> QuickReviewQueue:
+        """Freeze up to 60 unjudged candidates, balanced across question types."""
+        with _QUICK_QUEUE_LOCK:
+            return self._create_quick_queue()
+
+    def _create_quick_queue(self) -> QuickReviewQueue:
+        existing = self.quick_queue()
+        if existing is not None:
+            return existing
+        pools = self.pools()
+        judgments = self.judgments()
+        by_type: dict[str, dict[str, list[QuickReviewItem]]] = defaultdict(dict)
+        for question in self.evaluation.questions():
+            pool = pools.get(question.id)
+            if pool is None:
+                continue
+            items = [
+                QuickReviewItem(
+                    question_id=question.id, content_hash=c.content_hash, pool_id=pool.pool_id
+                )
+                for c in pool.candidates
+                if (judgment := judgments.get((question.id, c.content_hash))) is None
+                or judgment.label is None
+            ]
+            items.sort(
+                key=lambda item: hashlib.sha256(
+                    f"quick-v1:{item.question_id}:{item.content_hash}".encode()
+                ).hexdigest()
+            )
+            if items:
+                by_type[question.type][question.id] = items
+        selected: list[QuickReviewItem] = []
+        positions: dict[str, int] = defaultdict(int)
+        while by_type and len(selected) < 60:
+            for kind in sorted(by_type):
+                questions = by_type[kind]
+                ids = sorted(questions)
+                index = positions[kind] % len(ids)
+                question_id = ids[index]
+                selected.append(questions[question_id].pop(0))
+                if not questions[question_id]:
+                    del questions[question_id]
+                    positions[kind] = index
+                else:
+                    positions[kind] = index + 1
+                if not questions:
+                    del by_type[kind]
+                if len(selected) == 60:
+                    break
+        if not selected:
+            raise ValueError("No unjudged passages are available for a short review")
+        queue = QuickReviewQueue(
+            created_at=datetime.now(UTC),
+            selection="round-robin-type-question-sha256-v1",
+            target=60,
+            seconds_per_passage=15,
+            items=selected,
+        )
+        _append_jsonl(self.directory / "quick_review.jsonl", queue.model_dump(mode="json"))
+        return queue
+
+    def quick_next(self, skipped: set[str]) -> QuickReviewNext | None:
+        queue = self.quick_queue()
+        if queue is None:
+            return None
+        judgments = self.judgments()
+        judged = sum(
+            (judgment := judgments.get((item.question_id, item.content_hash))) is not None
+            and judgment.label is not None
+            for item in queue.items
+        )
+        pools = self.pools()
+        for item in queue.items:
+            key = (item.question_id, item.content_hash)
+            skip_token = hashlib.sha256(
+                f"{item.question_id}\0{item.content_hash}".encode()
+            ).hexdigest()
+            judgment = judgments.get(key)
+            if skip_token in skipped or (judgment is not None and judgment.label is not None):
+                continue
+            pool = pools.get(item.question_id)
+            if pool is None or not any(
+                c.content_hash == item.content_hash for c in pool.candidates
+            ):
+                raise ValueError(
+                    f"Short-review passage is no longer in the pool: {item.question_id}"
+                )
+            exclude = {
+                c.content_hash for c in pool.candidates if c.content_hash != item.content_hash
+            }
+            result = self.next(item.question_id, exclude)
+            if result.passage is None:
+                raise ValueError(f"Short-review passage is unavailable: {item.question_id}")
+            return QuickReviewNext(
+                total=len(queue.items),
+                judged=judged,
+                seconds_per_passage=queue.seconds_per_passage,
+                question=self._question(item.question_id),
+                content_hash=item.content_hash,
+                skip_token=skip_token,
+                passage=result.passage,
+                source=result.source,
+            )
+        return QuickReviewNext(
+            total=len(queue.items),
+            judged=judged,
+            seconds_per_passage=queue.seconds_per_passage,
+            question=None,
+            content_hash=None,
+            skip_token=None,
+            passage=None,
+            source=None,
+        )
 
     def next(self, question_id: str, skip: set[str]) -> NextPassage:
         self._question(question_id)

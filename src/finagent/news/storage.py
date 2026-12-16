@@ -152,7 +152,7 @@ def upsert_news(items: list[NewsItem], path: Path) -> int:
     incoming["fetched_at"] = pd.to_datetime(incoming["fetched_at"], utc=True, errors="raise")
     incoming["entities"] = incoming["entities"].map(_json_list)
     for column in TAG_COLUMNS:
-        incoming[column] = incoming[column].map(_string_list)
+        incoming[column] = incoming[column].map(parse_news_tags)
     incoming["duplicate_sources"] = incoming["duplicate_sources"].map(_json_list)
     rows = incoming.sort_values(
         ["published_at", "fetched_at", "uuid"],
@@ -202,7 +202,7 @@ def upsert_news(items: list[NewsItem], path: Path) -> int:
         lambda value: json.dumps(value, ensure_ascii=False, separators=(",", ":"))
     )
     for column in TAG_COLUMNS:
-        stored[column] = stored[column].map(_string_list)
+        stored[column] = stored[column].map(parse_news_tags)
     stored["duplicate_sources"] = stored["duplicate_sources"].map(
         lambda value: json.dumps(value, ensure_ascii=False, separators=(",", ":"))
     )
@@ -249,7 +249,8 @@ def _json_list(value: object) -> list[object]:
     return decoded
 
 
-def _string_list(value: object) -> list[str]:
+def parse_news_tags(value: object) -> list[str]:
+    """Parse the stored array of news tags and reject invalid values."""
     decoded = _list_value(value)
     if not isinstance(decoded, list) or not all(isinstance(item, str) for item in decoded):
         raise TypeError("Stored news tag fields must contain arrays of strings")
@@ -323,7 +324,9 @@ def _merge_duplicate(canonical: dict[str, object], duplicate: dict[str, object])
 
     for column in TAG_COLUMNS:
         canonical[column] = list(
-            dict.fromkeys([*_string_list(canonical[column]), *_string_list(duplicate[column])])
+            dict.fromkeys(
+                [*parse_news_tags(canonical[column]), *parse_news_tags(duplicate[column])]
+            )
         )
 
     if not _is_present(canonical.get("publisher")) and _is_present(duplicate.get("publisher")):

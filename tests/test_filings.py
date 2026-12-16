@@ -4,15 +4,17 @@ from hashlib import sha256
 
 import httpx
 import pymupdf
+import pytest
 
 from finagent.filings.info_financiere import (
     API_URL,
     InfoFinanciereProvider,
     MissingFilingAttachmentError,
     classify_document_type,
+    quarterly_reporting_period,
 )
 from finagent.filings.models import FilingIndexCandidate
-from finagent.filings.pdf import chunk_filing_pages, extract_pdf_pages
+from finagent.filings.pdf import chunk_filing_pages, extract_pdf_pages, inspect_pdf_page
 from finagent.filings.reconciliation import reconcile_company, reconcile_universe
 from finagent.universe import Stock, load_universe
 from finagent.validation import normalize_company_name
@@ -81,6 +83,32 @@ def test_info_financiere_searches_then_fetches_full_record_and_counts_skipped_ty
     assert requests[0].url.host == "www.info-financiere.gouv.fr"
     assert requests[1].url.params.get("select") == "*"
     assert provider.skipped_type_counts == {"Ongoing regulated information / Voting rights": 1}
+
+
+def test_info_financiere_bounded_search_uses_paris_day_and_filters_future_records():
+    requests = []
+    outside = {
+        **INDEX_RECORD,
+        "recordid": "future",
+        "informationdeposee_inf_dat_emt": "2025-07-30T22:00:00+00:00",
+    }
+
+    def respond(request):
+        requests.append(request)
+        if request.url.params.get("select") == "*":
+            return httpx.Response(200, json={"total_count": 1, "results": [INDEX_RECORD]})
+        return httpx.Response(200, json={"total_count": 2, "results": [INDEX_RECORD, outside]})
+
+    with InfoFinanciereProvider(
+        client=_client(respond), cache_path=None, minimum_interval_seconds=0
+    ) as provider:
+        filings = provider.list_filings([ISIN], date(2025, 7, 30), until=date(2025, 7, 30))
+
+    assert len(filings) == 1
+    assert len(requests) == 2
+    where = requests[0].url.params["where"]
+    assert "2025-07-29T22:00:00+00:00" in where
+    assert "2025-07-30T22:00:00+00:00" in where
 
 
 def test_info_financiere_cache_uses_etag_and_accepts_not_modified(tmp_path):
@@ -249,6 +277,21 @@ def test_document_type_filter_is_limited_to_requested_v1_types():
         is None
     )
     assert classify_document_type("Voting rights", "Ongoing information", "Voting rights") is None
+
+
+def test_quarterly_reporting_accepts_metadata_and_identifies_unambiguous_periods():
+    assert (
+        classify_document_type(
+            "Q1 2026 Press Release - Solid activity",
+            "Additional regulated information",
+            "Quarterly financial reporting",
+        )
+        == "results_release"
+    )
+    assert quarterly_reporting_period("Q1 2026 Press Release") == (2026, 1)
+    assert quarterly_reporting_period("T1 2026 Communique de presse") == (2026, 1)
+    assert quarterly_reporting_period("What were the third quarter 2026 results?") == (2026, 3)
+    assert quarterly_reporting_period("Q1 2026 compared with Q1 2025") is None
 
 
 def test_reconciliation_exact_name_mismatch_and_ir_only_cases():
@@ -429,6 +472,71 @@ def test_extract_pdf_pages_and_chunk_metadata(tmp_path):
     assert all(len(chunk.text) <= 35 for chunk in chunks)
     assert chunks[0].ticker == "AI.PA"
     assert chunks[0].source_url == filing.attachment_url
+
+
+def test_inspect_pdf_page_preserves_text_table_cells_and_page_number(tmp_path):
+    pdf_path = tmp_path / "table.pdf"
+    with pymupdf.open() as document:
+        page = document.new_page()
+        for x in (50, 180, 280):
+            page.draw_line((x, 80), (x, 170))
+        for y in (80, 110, 140, 170):
+            page.draw_line((50, y), (280, y))
+        for x, y, text in (
+            (60, 100, "Metric"),
+            (190, 100, "2025"),
+            (60, 130, "Revenue"),
+            (190, 130, "100"),
+            (60, 160, "Profit"),
+            (190, 160, "20"),
+        ):
+            page.insert_text((x, y), text)
+        document.new_page()
+        document.save(pdf_path)
+
+    inspection = inspect_pdf_page(pdf_path, 1)
+
+    assert inspection.page.page_number == 1
+    assert "Revenue" in inspection.page.text
+    assert len(inspection.tables) == 1
+    assert inspection.tables[0].rows == [
+        ["Metric", "2025"],
+        ["Revenue", "100"],
+        ["Profit", "20"],
+    ]
+    assert inspect_pdf_page(pdf_path, 2).page.extraction_status == "low_text"
+    assert inspect_pdf_page(pdf_path, 2).tables == []
+    with pytest.raises(ValueError, match="exceeds"):
+        inspect_pdf_page(pdf_path, 3)
+    with pytest.raises(ValueError, match="start at 1"):
+        inspect_pdf_page(pdf_path, 0)
+
+
+def test_inspect_pdf_page_preserves_empty_table_headers(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    pdf_path = tmp_path / "table.pdf"
+    with pymupdf.open() as document:
+        document.new_page()
+        document.save(pdf_path)
+    table = SimpleNamespace(
+        bbox=(0, 0, 10, 10),
+        header=SimpleNamespace(names=["Metric", None], external=False),
+        extract=lambda: [["Revenue", "100"]],
+    )
+    monkeypatch.setattr(pymupdf.Page, "find_tables", lambda page: SimpleNamespace(tables=[table]))
+    result = inspect_pdf_page(pdf_path, 1)
+    assert result.tables[0].header == ["Metric", None]
+
+
+def test_inspect_pdf_page_reports_table_detector_failure(tmp_path, monkeypatch):
+    pdf_path = tmp_path / "table.pdf"
+    with pymupdf.open() as document:
+        document.new_page()
+        document.save(pdf_path)
+    monkeypatch.setattr(pymupdf.Page, "find_tables", lambda page: None)
+    with pytest.raises(RuntimeError, match="Table detection failed on page 1"):
+        inspect_pdf_page(pdf_path, 1)
 
 
 def _sample_filing(

@@ -3,11 +3,14 @@
 import hashlib
 import json
 import random
+import sys
+from contextlib import redirect_stdout
 from datetime import date
 from pathlib import Path
 from typing import Annotated
 
 import pandas as pd
+import pymupdf
 import typer
 
 from finagent.exposures import load_exposures
@@ -23,7 +26,7 @@ from finagent.filings.info_financiere import (
     InfoFinanciereProvider,
     MissingFilingAttachmentError,
 )
-from finagent.filings.pdf import chunk_filing_pages, extract_pdf_pages
+from finagent.filings.pdf import chunk_filing_pages, extract_pdf_pages, inspect_pdf_page
 from finagent.filings.reconciliation import reconcile_universe
 from finagent.filings.storage import (
     read_filing_chunks,
@@ -119,6 +122,21 @@ RETRIEVAL_CHUNKS_PATH = Path("data/parquet/retrieval_chunks.parquet")
 CHUNK_SOURCES_PATH = Path("data/parquet/chunk_sources.parquet")
 CHUNK_EMBEDDINGS_PATH = Path("data/parquet/chunk_embeddings.parquet")
 EMBEDDINGS_CACHE_DIR = Path("data/cache/embeddings")
+
+
+@app.command("inspect-pdf-page")
+def inspect_filing_pdf_page(
+    path: Annotated[Path, typer.Argument(help="Local PDF to inspect.")],
+    page: Annotated[int, typer.Option("--page", help="Physical PDF page number.", min=1)],
+) -> None:
+    """Display page text and detected table cells without modifying the index."""
+    try:
+        with redirect_stdout(sys.stderr):
+            result = inspect_pdf_page(path, page)
+    except (FileNotFoundError, ValueError, RuntimeError, pymupdf.FileDataError) as exc:
+        typer.echo(f"PDF inspection failed: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(result.model_dump_json(indent=2))
 
 
 @app.command("ingest-prices")

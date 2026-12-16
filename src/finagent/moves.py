@@ -11,6 +11,8 @@ from pydantic import BaseModel, ConfigDict
 from finagent.market.factors import MarketFactor
 
 Z_SCORE_WINDOW = 60
+UNUSUAL_Z_THRESHOLD = 2.0
+BRIEF_TOP_MOVES = 5
 
 
 class MarketMove(BaseModel):
@@ -26,6 +28,20 @@ class MarketMove(BaseModel):
     change: float
     change_unit: Literal["percent", "basis_points"]
     z_score: float | None = None
+
+
+def brief_focus_tickers(moves: list[MarketMove]) -> list[str]:
+    """Select the largest moves and every move exceeding the absolute z-score threshold."""
+    ranked = sorted(moves, key=lambda move: (-abs(move.change), move.asset))
+    unusual = sorted(
+        (
+            move
+            for move in moves
+            if move.z_score is not None and abs(move.z_score) > UNUSUAL_Z_THRESHOLD
+        ),
+        key=lambda move: (-abs(move.z_score or 0), move.asset),
+    )
+    return list(dict.fromkeys(move.asset for move in [*ranked[:BRIEF_TOP_MOVES], *unusual]))
 
 
 def compute_daily_moves(

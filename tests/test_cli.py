@@ -1,7 +1,9 @@
+import json
 from datetime import date
 from types import SimpleNamespace
 
 import pandas as pd
+import pymupdf
 from typer.testing import CliRunner
 
 from finagent import cli
@@ -10,6 +12,53 @@ from finagent.news.rss import FeedCheckReport
 from finagent.validation import ValidationReport
 
 runner = CliRunner()
+
+
+def test_inspect_pdf_page_cli_outputs_table_data_and_reports_missing_file(monkeypatch, tmp_path):
+    from finagent.filings.pdf import ExtractedPdfPage, ExtractedPdfTable, PdfPageInspection
+
+    sample = PdfPageInspection(
+        page=ExtractedPdfPage(
+            page_number=2,
+            page_label=None,
+            text="Revenue",
+            extractor_version="fixture",
+            extraction_status="ok",
+        ),
+        tables=[
+            ExtractedPdfTable(
+                bbox=(0, 0, 1, 1),
+                header=["Metric", "2025"],
+                external_header=False,
+                rows=[["Revenue", "100"]],
+            )
+        ],
+    )
+    monkeypatch.setattr(cli, "inspect_pdf_page", lambda path, page: sample)
+    result = runner.invoke(cli.app, ["inspect-pdf-page", "report.pdf", "--page", "2"])
+    assert result.exit_code == 0
+    assert json.loads(result.output)["tables"][0]["rows"] == [["Revenue", "100"]]
+
+    def missing(path, page):
+        raise FileNotFoundError("missing")
+
+    monkeypatch.setattr(cli, "inspect_pdf_page", missing)
+    failed = runner.invoke(
+        cli.app, ["inspect-pdf-page", str(tmp_path / "missing.pdf"), "--page", "1"]
+    )
+    assert failed.exit_code != 0
+    assert "PDF inspection failed: missing" in failed.output
+
+
+def test_inspect_pdf_page_cli_json_with_real_pdf(tmp_path):
+    pdf = tmp_path / "report.pdf"
+    with pymupdf.open() as document:
+        page = document.new_page()
+        page.insert_text((72, 72), "Fixture report")
+        document.save(pdf)
+    result = runner.invoke(cli.app, ["inspect-pdf-page", str(pdf), "--page", "1"])
+    assert result.exit_code == 0
+    assert json.loads(result.stdout)["page"]["text"] == "Fixture report"
 
 
 def test_ingest_prices_command_uses_provider_and_stores_rows(monkeypatch):

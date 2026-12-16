@@ -80,7 +80,14 @@ def sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def build_full_corpus(root: Path) -> tuple[list[RetrievalChunk], list[ChunkSource]]:
+def build_full_corpus(
+    root: Path,
+    *,
+    filing_ids: set[str] | None = None,
+    news_ids: set[str] | None = None,
+    include_staged: bool = True,
+) -> tuple[list[RetrievalChunk], list[ChunkSource]]:
+    """Build the full corpus or restrict indexing to selected stored source IDs."""
     chunks: dict[str, RetrievalChunk] = {}
     sources: dict[tuple[str, str, str], ChunkSource] = {}
 
@@ -88,6 +95,10 @@ def build_full_corpus(root: Path) -> tuple[list[RetrievalChunk], list[ChunkSourc
     filing_chunks_path = root / "data/parquet/filing_chunks.parquet"
     if filing_chunks_path.is_file():
         filing_chunks = pd.read_parquet(filing_chunks_path).fillna({"text": ""})
+        if filing_ids is not None:
+            filing_chunks = filing_chunks.loc[
+                filing_chunks["filing_id"].astype(str).isin(filing_ids)
+            ]
         filings = pd.read_parquet(filings_path) if filings_path.is_file() else pd.DataFrame()
         filing_by_id = filings.set_index("filing_id").to_dict(orient="index")
         for row in filing_chunks.itertuples(index=False):
@@ -153,6 +164,8 @@ def build_full_corpus(root: Path) -> tuple[list[RetrievalChunk], list[ChunkSourc
     news_path = root / "data/parquet/news.parquet"
     if news_path.is_file():
         news = pd.read_parquet(news_path)
+        if news_ids is not None:
+            news = news.loc[news["uuid"].astype(str).isin(news_ids)]
         for row in news.itertuples(index=False):
             text = "\n".join(
                 value
@@ -187,7 +200,7 @@ def build_full_corpus(root: Path) -> tuple[list[RetrievalChunk], list[ChunkSourc
                     is_boilerplate_candidate=is_boilerplate_candidate(passage),
                 )
                 for ticker in tickers:
-                    source_key = (chunk_id, str(row.uuid), str(row.url))
+                    source_key = (chunk_id, f"{row.uuid}:{ticker}", str(row.url))
                     sources[source_key] = ChunkSource(
                         chunk_id=chunk_id,
                         source_record_id=f"news:{row.uuid}",
@@ -210,6 +223,9 @@ def build_full_corpus(root: Path) -> tuple[list[RetrievalChunk], list[ChunkSourc
                         source_url=str(row.url),
                         source_locator=f"news:{row.uuid}:0",
                     )
+
+    if not include_staged:
+        return list(chunks.values()), list(sources.values())
 
     raw_filings = root / "data/raw/filings"
     for pdf_path in sorted(raw_filings.glob("*earnings*.pdf")):

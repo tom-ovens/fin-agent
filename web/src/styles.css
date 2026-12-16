@@ -186,6 +186,18 @@ textarea {
   overflow-wrap: anywhere;
 }
 
+.provider-body {
+  max-height: 360px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 12px;
+  border: 1px solid #dbe2ee;
+  border-radius: 8px;
+  background: #f8fafc;
+  font-size: 0.8rem;
+}
+
 .source-url {
   color: #64748b;
   font-size: 0.78rem;
@@ -203,6 +215,282 @@ textarea {
   display: block;
   margin-top: 12px;
   font-weight: 700;
+}
+
+.brief-report {
+  display: grid;
+  gap: 24px;
+}
+
+.brief-summary {
+  border: 1px solid #c7d7f6;
+  border-radius: 12px;
+  background: #f4f8ff;
+  padding: 20px;
+  line-height: 1.65;
+}
+
+.brief-summary p:last-child {
+  margin-bottom: 0;
+}
+
+.market-index,
+.market-indicator {
+  border: 1px solid #dbe2ee;
+  border-radius: 12px;
+  background: #fff;
+  padding: 16px;
+}
+
+.market-index-heading {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.market-index-heading h4,
+.market-indicator h4 {
+  margin-bottom: 6px;
+}
+
+.market-index-level {
+  font-size: 1.5rem;
+}
+
+.market-index-move {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.market-plot {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+  height: 190px;
+}
+
+.market-plot-scale {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  color: #64748b;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.market-plot svg {
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  border-bottom: 1px solid #dbe2ee;
+}
+
+.market-plot-svg {
+  color: #64748b;
+  cursor: crosshair;
+  touch-action: pan-y;
+}
+
+.market-plot-selection {
+  min-height: 1.4em;
+  margin-bottom: 8px;
+  color: #475569;
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.market-plot-line {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+}
+
+.market-plot-point {
+  fill: currentColor;
+}
+
+.market-plot-guide {
+  stroke: #94a3b8;
+  stroke-width: 1;
+  stroke-dasharray: 4 4;
+  vector-effect: non-scaling-stroke;
+}
+
+.market-plot-dates {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 6px;
+  color: #64748b;
+  font-size: 0.75rem;
+}
+
+.market-indicators {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.market-indicator p {
+  margin: 6px 0 0;
+}
+
+.brief-chart-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 16px 0;
+}
+
+.brief-chart-panel {
+  min-width: 0;
+  border: 1px solid #dbe2ee;
+  border-radius: 10px;
+  background: #fff;
+  padding: 12px;
+}
+
+.brief-chart-panel h4 {
+  margin: 0 0 8px;
+  font-size: 0.9rem;
+}
+
+.brief-chart-panel h4 span {
+  color: #64748b;
+  font-weight: 400;
+}
+
+.brief-chart,
+.brief-mover,
+.brief-news {
+  border: 1px solid #dbe2ee;
+  border-radius: 10px;
+  background: #fff;
+  padding: 14px;
+}
+
+.brief-chart {
+  border: 0;
+  padding: 0;
+}
+
+.brief-chart-row {
+  display: grid;
+  grid-template-columns: minmax(100px, 1.4fr) minmax(30px, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  border-top: 1px solid #f1f5f9;
+  font-size: 0.82rem;
+}
+
+.brief-company {
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.brief-company span {
+  color: #64748b;
+  font-size: 0.8rem;
+  font-weight: 400;
+}
+
+.brief-chart-values {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.brief-chart-values span {
+  color: #64748b;
+  white-space: nowrap;
+}
+
+.brief-chart-values .unusual-score {
+  color: #92400e;
+  font-weight: 700;
+}
+
+.brief-bar-track {
+  position: relative;
+  height: 10px;
+  border-radius: 5px;
+  background: #f1f5f9;
+}
+
+.brief-bar {
+  position: absolute;
+  height: 100%;
+  left: 0;
+  border-radius: inherit;
+}
+
+.brief-bar.positive {
+  background: #16835d;
+}
+
+.brief-bar.negative {
+  background: #c2413b;
+}
+
+.move-up {
+  color: #126744;
+}
+
+.move-down {
+  color: #a52c27;
+}
+
+.brief-movers {
+  display: grid;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.brief-unchanged {
+  font-size: 0.85rem;
+}
+
+.brief-details {
+  border: 1px solid #dbe2ee;
+  border-radius: 10px;
+  background: #fff;
+  padding: 14px;
+}
+
+.brief-details summary {
+  color: #1e3a8a;
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.brief-details[open] > summary {
+  margin-bottom: 14px;
+}
+
+.brief-mover h4,
+.brief-news h4 {
+  margin: 0 0 8px;
+}
+
+.brief-mover h4 span {
+  color: #475569;
+  font-size: 0.9rem;
+}
+
+.brief-news {
+  margin: 8px 0;
+  overflow-wrap: anywhere;
+}
+
+.brief-news p {
+  margin: 8px 0;
 }
 
 .passage-choice {
@@ -272,6 +560,43 @@ p {
   color: #475569;
   font-size: 0.84rem;
   font-weight: 700;
+}
+
+.assistant-panel {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.assistant-panel > p,
+.assistant-panel > .alert,
+.assistant-panel > .assistant-actions {
+  grid-column: 1 / -1;
+}
+
+.assistant-panel p {
+  margin: 0;
+  line-height: 1.45;
+}
+
+.assistant-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.secondary-button {
+  min-height: 42px;
+  border: 1px solid #94a3b8;
+  border-radius: 8px;
+  padding: 8px 16px;
+  color: #1e3a8a;
+  background: #fff;
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.secondary-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
 }
 
 .search-panel input,
@@ -439,6 +764,10 @@ p {
   }
 
   .search-panel {
+    grid-template-columns: 1fr;
+  }
+
+  .brief-chart-grid {
     grid-template-columns: 1fr;
   }
 

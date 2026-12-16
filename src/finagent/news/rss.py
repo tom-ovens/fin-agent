@@ -11,7 +11,7 @@ import time
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from html.parser import HTMLParser
 from pathlib import Path
 from time import struct_time
@@ -19,6 +19,7 @@ from typing import Literal, Self
 from urllib.parse import quote_plus, urljoin, urlsplit, urlunsplit
 from urllib.robotparser import RobotFileParser
 from uuid import NAMESPACE_URL, uuid5
+from zoneinfo import ZoneInfo
 
 import feedparser
 import httpx
@@ -363,8 +364,15 @@ class RssProvider(NewsProvider):
         if self._owns_client:
             self._client.close()
 
-    def fetch_news(self, query: NewsQuery, *, force: bool = False) -> NewsFetchResult:
-        """Fetch selected feeds, respecting terms review and configured polling intervals."""
+    def fetch_news(
+        self,
+        query: NewsQuery,
+        *,
+        force: bool = False,
+        until: date | None = None,
+        all_items: bool = False,
+    ) -> NewsFetchResult:
+        """Fetch selected feeds, optionally returning all available matching entries."""
         items: list[NewsItem] = []
         skipped_feeds: list[str] = []
         self.last_run_stats = []
@@ -401,6 +409,7 @@ class RssProvider(NewsProvider):
                         query,
                         pretagged_stock=stock,
                         force=force,
+                        until=until,
                         seen_urls=seen_urls,
                         seen_titles=seen_titles,
                     )
@@ -415,6 +424,7 @@ class RssProvider(NewsProvider):
                     feed.name,
                     query,
                     force=force,
+                    until=until,
                     seen_urls=seen_urls,
                     seen_titles=seen_titles,
                 )
@@ -438,7 +448,7 @@ class RssProvider(NewsProvider):
             )
         items.sort(key=lambda item: (item.published_at, item.uuid), reverse=True)
         return NewsFetchResult(
-            items=items[: query.limit],
+            items=items if all_items else items[: query.limit],
             skipped_feeds=skipped_feeds,
         )
 
@@ -550,17 +560,21 @@ class RssProvider(NewsProvider):
         *,
         pretagged_stock: Stock | None = None,
         force: bool,
+        until: date | None,
         seen_urls: set[str],
         seen_titles: dict[str, list[datetime]],
     ) -> tuple[list[NewsItem], str | None, FeedIngestionStats]:
         prior_state = self._state.get_feed(feed_key)
-        stats = FeedIngestionStats(feed_name=feed_key, first_fetch=prior_state is None)
+        stats = FeedIngestionStats(
+            feed_name=feed_key,
+            first_fetch=prior_state is None or prior_state.last_success_at is None,
+        )
         try:
             response, final_url = self._request_feed(
                 feed_url,
                 feed_key,
                 feed.poll_interval_minutes,
-                conditional=True,
+                conditional=until is None,
                 respect_poll_interval=not force,
             )
         except RssFeedError as exc:
@@ -596,7 +610,7 @@ class RssProvider(NewsProvider):
             stats.error = f"Feed parser reported: {parsed.bozo_exception}"
             if not parsed.entries:
                 self._save_successful_feed_state(
-                    feed_key, response, fetched_at, len(parsed.entries)
+                    feed_key, response, fetched_at, len(parsed.entries), bounded=until is not None
                 )
                 logger.error("RSS feed %s: %s", feed_key, stats.error)
                 return [], stats.error, stats
@@ -607,7 +621,9 @@ class RssProvider(NewsProvider):
                 if stats.first_fetch
                 else "HTTP 200 response contained 0 parsed entries"
             )
-            self._save_successful_feed_state(feed_key, response, fetched_at, len(parsed.entries))
+            self._save_successful_feed_state(
+                feed_key, response, fetched_at, len(parsed.entries), bounded=until is not None
+            )
             logger.error("RSS feed %s: %s", feed_key, stats.error)
             return [], stats.error, stats
         else:
@@ -626,7 +642,12 @@ class RssProvider(NewsProvider):
                 continue
             if date_estimated:
                 stats.estimated_dates += 1
-            if not stats.first_fetch and published_at.date() < query.published_after:
+            local_date = published_at.astimezone(ZoneInfo("Europe/Paris")).date()
+            if (until is not None and not query.published_after <= local_date <= until) or (
+                until is None
+                and not stats.first_fetch
+                and published_at.date() < query.published_after
+            ):
                 _increment_drop(stats, "date_filter")
                 continue
 
@@ -688,7 +709,9 @@ class RssProvider(NewsProvider):
             if not duplicate_url and not duplicate_title:
                 stats.stored += 1
 
-        self._save_successful_feed_state(feed_key, response, fetched_at, len(parsed.entries))
+        self._save_successful_feed_state(
+            feed_key, response, fetched_at, len(parsed.entries), bounded=until is not None
+        )
         if stats.outcome == "ok" and stats.stored == 0:
             stats.outcome = "no_new_entries"
             logger.info("RSS feed %s: no new entries since the previous run", feed_key)
@@ -700,8 +723,21 @@ class RssProvider(NewsProvider):
         response: httpx.Response,
         checked_at: datetime,
         entry_count: int,
+        *,
+        bounded: bool = False,
     ) -> None:
         prior_state = self._state.get_feed(feed_key)
+        if bounded:
+            # Do not mark unseen entries as ingested or advance HTTP validators.
+            self._state.save_feed(
+                feed_key,
+                checked_at,
+                prior_state.etag if prior_state else None,
+                prior_state.last_modified if prior_state else None,
+                last_success_at=prior_state.last_success_at if prior_state else None,
+                last_entry_count=prior_state.last_entry_count if prior_state else None,
+            )
+            return
         self._state.save_feed(
             feed_key,
             checked_at,

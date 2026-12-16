@@ -12,9 +12,11 @@ import tempfile
 import time
 import unicodedata
 from datetime import UTC, date, datetime, timedelta
+from datetime import time as datetime_time
 from pathlib import Path, PurePosixPath
 from typing import Any, Self
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -129,17 +131,33 @@ class InfoFinanciereProvider:
         )
         return [_index_candidate(record, request_url) for record in _results(payload, request_url)]
 
-    def list_filings(self, isins: list[str], since: date) -> list[Filing]:
+    def list_filings(
+        self, isins: list[str], since: date, *, until: date | None = None
+    ) -> list[Filing]:
         """Search by exact ISIN/date, filter supported document types, then fetch full records."""
         normalized_isins = list(dict.fromkeys(_validate_isin(isin) for isin in isins))
         if not normalized_isins:
             return []
+        if until is not None and until < since:
+            raise ValueError("Filing end date cannot be before its start date")
         self.skipped_type_counts = {}
         isin_list = ", ".join(f'"{isin}"' for isin in normalized_isins)
+        start = f"{since.isoformat()}T00:00:00"
+        end = None
+        if until is not None:
+            paris = ZoneInfo("Europe/Paris")
+            start = datetime.combine(since, datetime_time.min, paris).astimezone(UTC).isoformat()
+            end = (
+                datetime.combine(until + timedelta(days=1), datetime_time.min, paris)
+                .astimezone(UTC)
+                .isoformat()
+            )
         where = (
             f"identificationsociete_iso_cd_isi IN ({isin_list}) AND "
-            f'informationdeposee_inf_dat_emt >= "{since.isoformat()}T00:00:00"'
+            f'informationdeposee_inf_dat_emt >= "{start}"'
         )
+        if end is not None:
+            where += f' AND informationdeposee_inf_dat_emt < "{end}"'
         filings: list[Filing] = []
         offset = 0
         total_count: int | None = None
@@ -163,6 +181,12 @@ class InfoFinanciereProvider:
 
             for index_record in records:
                 candidate = _index_candidate(index_record, search_url)
+                if until is not None and candidate.published_at is not None:
+                    candidate_date = candidate.published_at.astimezone(
+                        ZoneInfo("Europe/Paris")
+                    ).date()
+                    if not since <= candidate_date <= until:
+                        continue
                 doc_type = classify_document_type(
                     candidate.title,
                     candidate.information_type,
@@ -190,7 +214,12 @@ class InfoFinanciereProvider:
                         f"Info-Financiere record {candidate.record_id} changed ISIN "
                         f"from {candidate.isin} to {filing.isin}"
                     )
-                if filing.published_at.date() < since:
+                filing_date = (
+                    filing.published_at.astimezone(ZoneInfo("Europe/Paris")).date()
+                    if until is not None
+                    else filing.published_at.date()
+                )
+                if filing_date < since or (until is not None and filing_date > until):
                     continue
                 filings.append(filing)
 
@@ -568,6 +597,8 @@ def classify_document_type(
     if any(
         phrase in normalized
         for phrase in (
+            "quarterly financial reporting",
+            "information financiere trimestrielle",
             "result",
             "resultat",
             "earnings",
@@ -577,6 +608,24 @@ def classify_document_type(
     ):
         return "results_release"
     return None
+
+
+def quarterly_reporting_period(text: str) -> tuple[int, int] | None:
+    """Identify an unambiguous quarter and year in English or French text."""
+    normalized = _normalize_text(text)
+    years = set(re.findall(r"\b(?:19[7-9]\d|20\d{2})\b", normalized))
+    quarters = {int(value) for value in re.findall(r"\b[qt]\s*([1-4])\b", normalized)}
+    for words, quarter in (
+        (r"first|premier|premiere|1er|1re", 1),
+        (r"second|deuxieme|2eme", 2),
+        (r"third|troisieme|3eme", 3),
+        (r"fourth|quatrieme|4eme", 4),
+    ):
+        if re.search(rf"\b(?:{words})\s+(?:quarter|trimestre)\b", normalized):
+            quarters.add(quarter)
+    if len(years) != 1 or len(quarters) != 1:
+        return None
+    return int(next(iter(years))), next(iter(quarters))
 
 
 def _index_candidate(record: dict[str, Any], source_url: str) -> FilingIndexCandidate:

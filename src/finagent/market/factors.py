@@ -1,9 +1,11 @@
 """Load the user-confirmed market factor universe."""
 
 import csv
+from datetime import date
 from pathlib import Path
 from typing import Literal
 
+import pandas as pd
 from pydantic import BaseModel, ConfigDict, Field
 
 FACTORS_PATH = Path(__file__).resolve().parents[3] / "data" / "universe" / "factors.csv"
@@ -20,6 +22,11 @@ class MarketFactor(BaseModel):
     description: str = Field(min_length=1)
     unit: str = Field(min_length=1)
     move_measure: Literal["percentage_return", "basis_points"]
+
+
+def factor_history_start(target: date) -> date:
+    """Return the start of the rolling calendar year ending on target."""
+    return (pd.Timestamp(target) - pd.DateOffset(years=1)).date()
 
 
 def load_factors(path: Path = FACTORS_PATH) -> list[MarketFactor]:

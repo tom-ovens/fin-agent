@@ -40,6 +40,7 @@ export default function PoolMetrics() {
   return <section>
     <h2>Pooled relevance metrics</h2>
     <p className="alert">Provisional, small sample. No variant is a winner. Pooled recall depends on the passages found and judged; it can differ in either direction from true corpus recall. Unjudged passages are not known to be irrelevant; displayed scores use them as nonrelevant and report their counts.</p>
+    <p>A short-review sample adds selection bias and leaves many passages unjudged. These figures are not sufficient for a reliable model comparison.</p>
     <p>Recall and nDCG exclude questions with no judged relevant passage or insufficient pool depth. Unjudged@k is the average count per question. MRR is limited to the stored depth.</p>
     <fieldset><legend>Variants</legend>{methods.map((method) => <label key={method} className="checkbox-line">
       <input type="checkbox" checked={selected.includes(method)} onChange={() => setSelected((items) => items.includes(method) ? items.filter((item) => item !== method) : [...items, method])} /> {method}

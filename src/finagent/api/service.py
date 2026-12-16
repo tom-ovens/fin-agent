@@ -153,13 +153,20 @@ class RetrievalService:
         ticker = ticker.strip().upper()
         requested_mode = mode
         warnings: list[str] = []
-        selected = prefilter_chunks(
-            self.chunks,
-            ticker=ticker,
-            doc_type=doc_type,
-            as_of=as_of,
-            include_untagged=False,
-        )
+        selected = prefilter_chunks(self.chunks, doc_type=doc_type, as_of=as_of)
+        alias_ids: set[str] = set()
+        if not self.sources.empty:
+            aliases = self.sources.loc[self.sources["ticker"].astype(str).str.upper().eq(ticker)]
+            if as_of is not None:
+                from finagent.retrieval.search import parse_as_of
+
+                published = pd.to_datetime(aliases["published_at"], utc=True, errors="coerce")
+                aliases = aliases.loc[published.le(pd.Timestamp(parse_as_of(as_of)))]
+            alias_ids = set(aliases["chunk_id"].astype(str))
+        selected = selected.loc[
+            selected["ticker"].astype(str).str.upper().eq(ticker)
+            | selected["chunk_id"].astype(str).isin(alias_ids)
+        ]
 
         bm25_results = bm25_search(selected, query, limit=k)
         if mode == "bm25":

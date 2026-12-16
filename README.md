@@ -120,6 +120,22 @@ does not extract figures from PDF press releases, handle half-year or quarterly
 press-release figures, or extract qualitative guidance; those remain out of
 scope for this implementation.
 
+## Inspect PDF tables locally
+
+For an experimental, page-by-page comparison of PDF text and detected table
+cells, run:
+
+```powershell
+uv run finagent inspect-pdf-page "data\raw\filings\lvmh_earnings_h1_2025.pdf" --page 2
+```
+
+The JSON output includes the physical page number, original extracted text,
+table bounds, possible headers and cell rows. Table detection can miss tables
+or misalign values; always verify against the PDF. Low-text pages are flagged
+but not OCR'd. This command processes one page locally, without embeddings or
+paid calls, and does not change raw files, the index, or evaluation judgments.
+It is a diagnostic only; existing ingestion continues to use plain page text.
+
 ## Retrieval baseline (phase 4-1)
 `finagent index-chunks` builds retrieval passages, source aliases and citation
 metadata from filing chunks, news, staged earnings PDFs and five local ESEF
@@ -177,7 +193,15 @@ without enough coverage or `OPENAI_API_KEY`, the API falls back to BM25.
 Local PDF sources open through the backend; local ESEF archives download instead
 and need to be opened separately. External source links depend on their publisher.
 
-Select **Evaluation**, choose a question and build a pool. The default pool
+Select **Evaluation** and open **15-minute review** to judge a fixed selection
+of up to 60 previously unjudged passages across question types. The estimate
+assumes 15 seconds per passage; checking sources can take longer. If no short
+queue exists, select **Prepare short review**. Skip is temporary; undo appends
+an unjudged record. Notes are saved with a judgment, not when skipping.
+The short sample is biased and cannot establish a model winner; all other
+passages remain unjudged. The full **Judge passages** view is still available.
+
+In the full view, choose a question and build a pool. The default pool
 combines up to 10 results each from BM25, dense small and hybrid small with
 legacy proposals. It uses cached query and corpus vectors only, without paid
 calls. Missing vectors and coverage are shown in the pool controls. Review
@@ -186,8 +210,10 @@ and open the full source to check it. Search more can add a manual passage.
 Undo appends an unjudged record; it never deletes a prior judgment.
 
 Frozen pool snapshots and judgments are appended to
-`data/eval/pools.jsonl` and `data/eval/relevance_judgments.jsonl`. Question
-flags and user questions remain in `data/eval/review_verdicts.jsonl` and
+`data/eval/pools.jsonl` and `data/eval/relevance_judgments.jsonl`.
+The fixed short queue is stored separately in `data/eval/quick_review.jsonl`.
+It uses the pools already present and makes no search or embedding calls.
+Question flags and user questions remain in `data/eval/review_verdicts.jsonl` and
 `data/eval/user_questions.jsonl`; `pilot_questions.jsonl` is never edited.
 These journals are tracked, so inspect them before committing.
 
@@ -204,6 +230,120 @@ metrics remain separately labeled legacy. The as-of date includes the whole
 Europe/Paris calendar day.
 If the question list reports that the evaluation API is missing, stop the old
 backend with Ctrl+C and restart `uv run finagent serve` from the project root.
+
+## Assistant and daily brief (Phase 5 MVP)
+
+Start the backend and frontend as described above, then open **Assistant**.
+Choose a company and question, or select **Daily brief** and a trading date.
+Questions use local data and can optionally call a model. Daily briefs require
+an explicitly confirmed OpenAI request. Briefs refresh missing Yahoo prices
+and check approved RSS feeds and AMF filings for the five largest moves and
+every company with an absolute z-score above 2. A missing or unfinished date
+falls back to the latest comparable day on or before it; both dates and any source
+failures are shown. CAC 40 stock prices are displayed in EUR; the price
+Parquet schema does not record currency or perform currency conversion.
+
+For company questions, if no matching indexed filing passage is found, the
+assistant checks official AMF filings for the selected company and indexes
+supported PDFs without creating embeddings. An unambiguous quarter and year
+(such as Q1 2026 or T1 2026) restricts filing matches to titles identifying that
+period; otherwise it checks the preceding year. Publication dates cannot exceed
+the selected **As of** date. Refresh is limited to AMF-verified issuers and
+five new attachments, and source failures or missing coverage appear in the
+data and coverage notes. Automatic period matching is limited to recognized
+quarter-and-year expressions and may miss releases with ambiguous titles.
+Choose **Show evidence only** or explicitly **Generate with OpenAI**. Generating
+confirms the displayed privacy notice and may incur charges. Company questions
+also show a hoverable one-year chart of daily closing prices, with the latest
+daily move and 60-return z-score. Missing stock prices are fetched from Yahoo
+without overwriting stored rows; unavailable or incomplete history is reported.
+
+The market overview refreshes the configured CAC 40 index, VIX, EUR/USD and
+Brent indicators through Yahoo Finance. It shows a rolling 12-month chart of
+daily CAC 40 closes ending on the report date, plus the latest available
+indicator closes and changes. The CAC 40 z-score uses the preceding 60
+observed returns, excluding the current return. Missing history, stale
+indicator dates and refresh failures are reported. Indicator closes can have
+different market closing times; Brent is the configured continuous future in
+USD per barrel, and EUR/USD is USD per euro. On the current Paris day, VIX,
+EUR/USD and Brent use earlier observations because their sessions may still be
+open. Indicator evidence is also sent
+to the AI with citations.
+
+The brief includes all available report-day news matched to CAC 40 companies
+or market-wide topics, plus news from the preceding six Paris calendar days
+for the five largest moves and every company with |z| > 2. Articles mentioning
+multiple companies are sent only once. Relevance is based on company tags,
+aliases and market-topic keywords; it can miss or misclassify articles. The
+model is instructed not to discuss non-CAC 40 companies, but its output is
+not guaranteed. Company coverage also includes up to one indexed filing per
+focused company from the same seven-day window. RSS feeds may not retain
+historical items and cannot guarantee news for a past date; an empty report-day
+news section states this explicitly. Only configured, approved feeds are used.
+AMF checks only verified issuers and downloads at most five
+new attachments; non-PDF files and PDFs over 20 MiB or 150 pages are deferred.
+New passages are added to lexical search without generating embeddings or
+changing evaluation judgments. Coverage may be partial.
+The brief displays company names, separate sorted charts of all available
+losers and winners, cited company coverage and relevant report-day headlines
+and source summaries from the available feeds. News is not ranked by
+importance. News mentioning a company does not establish why its price moved.
+Z-scores compare the day's return with the mean and sample standard deviation
+of the preceding 60 observed returns, excluding the current return. Missing
+history or zero historical volatility makes the score unavailable; the brief
+tries to fetch up to 160 calendar days of prices and reports missing coverage.
+The AI analysis has two sections: market moves and related coverage, followed
+by brief summaries of the available matching report-day news. The moves section
+uses the selected news, filings and all available stock moves. Report-day news
+is summarized in batches of up to eight articles; the API checks that every
+article ID is cited and retries only omitted articles once per batch. If a
+retry still misses articles, the brief flags them and links to their sources.
+Citation coverage does not verify that a summary accurately represents its source.
+The selected date filters publication dates, not financial reporting periods.
+
+To generate a daily brief, set `OPENAI_API_KEY` in the backend environment,
+confirm the consent checkbox and select **Generate with OpenAI**. Example in
+PowerShell:
+
+```powershell
+$env:OPENAI_API_KEY = "your-key"
+uv run finagent serve
+```
+
+Never put the real key in source files or the frontend. The default model is
+`gpt-6-luna` with reasoning disabled; `FINAGENT_OPENAI_MODEL` may select another compatible Chat
+Completions model. Each deliberate generation sends the question and selected
+evidence excerpts to OpenAI and may incur charges. Do not send sensitive
+information. No model is called when no evidence exists. Excerpts are limited
+to 1,200 characters and output to 1,600 tokens; the number of matching news
+items is not capped, so large briefs can cost more or exceed the model's
+context limit. Daily briefs make one call for the market summary and one
+additional call per news batch, plus at most one retry per incomplete batch,
+so their cost increases with news volume.
+Displayed token usage is the total across all calls.
+Expand **Evidence and sources** to inspect all supplied evidence and its
+available source links. Expand **Data and coverage notes** at the end of the
+result for warnings and links to any unsummarized articles. After a successful
+generation, **OpenAI request and
+response** shows the exact request and response bodies for each call; headers and the API key
+are excluded. These bodies contain the question, evidence, and generated text
+and are returned to the browser, so only use the API in a trusted environment.
+They are not persisted by this feature and are unavailable after a failed
+generation or when no model call was made.
+These limits are **not a monetary spending cap**. One explicit rate-limit
+response may be retried; network failures are not automatically retried.
+If generation fails, the API reports whether the response hit the output limit,
+was refused, had an invalid answer schema, or lacked valid usage metadata,
+without exposing the provider's response text.
+Generation requests strict JSON-schema output; the configured OpenAI model must
+support structured outputs and the schema's string and array constraints.
+
+Generated statements must reference known evidence IDs; an invalid response
+is rejected. This validates citation identifiers, not factual support: check
+the linked source and reporting period yourself. The model can abstain when
+evidence is insufficient. Neither matching news nor a filing proves why a
+price moved. This first version uses deterministic local tool orchestration,
+not an autonomous multi-step agent, and provides no investment recommendations.
 
 ## Status
 - [ ] Phase 1: universe + prices/volumes + data quality

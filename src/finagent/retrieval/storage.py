@@ -66,7 +66,7 @@ def upsert_chunk_sources(sources: list[ChunkSource], path: Path) -> int:
             incoming["published_at"], utc=True, errors="raise"
         )
     incoming = incoming.drop_duplicates(
-        subset=["chunk_id", "source_record_id", "source_locator"],
+        subset=["chunk_id", "source_record_id", "source_locator", "ticker"],
         keep="last",
     )
     incoming = incoming.sort_values(

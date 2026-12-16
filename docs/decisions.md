@@ -418,3 +418,213 @@
   vector coverage, can miss answers, and judged-pool recall is not guaranteed
   to be a lower bound on corpus recall. Neither no judged yes nor all rejected
   candidates proves that the corpus cannot answer. No threshold is selected.
+
+## 030 - Inspect PDF table structure without reindexing
+- Context: PDF page text can lose table relationships; the ESEF XHTML index
+  also flattens table rows and cells. Existing relevance judgments depend on
+  indexed passage hashes.
+- Decision: expose an opt-in, local, single-page PyMuPDF inspection that
+  returns the existing page text and detected table cells and positions.
+  Leave the production ingestion, source files, index and judgments unchanged
+  until extraction quality and retrieval usefulness have been evaluated.
+- Alternatives: replace the index immediately, process every page with a
+  heavier layout model, or rely on plain text only.
+- Trade-offs: this adds no dependency or model tokens and retains page
+  provenance, but PyMuPDF can misdetect tables or misalign cells; extraction
+  is not validated financial data and is not an OCR solution. Real corpus
+  pages need source-based checks before adopting it in ingestion.
+
+## 031 - Optional short pooled review
+- Context: reviewing every pooled passage takes longer than the available time.
+- Decision: offer a fixed queue of up to 60 currently unjudged question/hash
+  pairs, selected deterministically by cycling through question types and
+  questions, then by a hash-based ordering. Record its source pool IDs and
+  selection method separately; reuse the existing judgment journal and undo.
+  At an estimated 15 seconds per passage, 60 passages take about 15 minutes.
+- Alternatives: shrink the original pools or continually replenish the queue.
+- Trade-offs: this preserves full pools and prevents an endlessly growing task,
+  but is not a representative sample. Many passages remain unjudged and the
+  existing metrics remain provisional; the queue cannot determine a winner.
+  The estimate excludes any extra time needed to inspect sources.
+
+## 032 - Bounded, evidence-first assistant MVP
+- Context: Phase 5 needs useful cited questions and a daily brief without an
+  expensive evaluation or an autonomous multi-step model workflow.
+- Decision: gather existing local price, news and filing evidence using fixed
+  rules and BM25. Show evidence without a model by default. Allow an explicit
+  OpenAI generation request with bounded excerpts and output; validate that
+  every generated statement references known evidence IDs and show token usage.
+  The brief covers up to five largest absolute stock moves and recent indexed
+  related items, without claiming causality.
+- Alternatives: autonomous tool calling, model-only answers, or extractive-only
+  output. Trade-offs: this is cheaper and easier to inspect but is not an
+  autonomous agent; coverage, reporting-period matching, excerpt truncation and
+  factual support remain limitations. The user must verify citations. Limits on
+  tokens are not a monetary spending cap, and user-initiated OpenAI requests
+  send the question and evidence to the provider.
+
+## 033 - Bounded public refresh for daily briefs
+- Context: a selected day may lack local prices or documents, while live
+  sources can be incomplete or temporarily unavailable.
+- Decision: refresh missing prices, select the latest comparable closed session
+  on or before the request, and query approved RSS and verified AMF issuers
+  for the five movers in the seven-day window. Limit new attachments to five,
+  defer unsupported or oversized PDFs, and report failures and both dates.
+  Add selected passages to lexical search without rebuilding embeddings or
+  altering frozen review judgments.
+- Alternatives: require manual ingestion, refresh the whole universe and
+  corpus, or use paid autonomous retrieval. Trade-offs: public requests can
+  take time, historical feeds and filings may be incomplete, and newly indexed
+  passages have no new dense vectors. Partial briefs remain explicitly labelled.
+
+## 034 - Readable brief with market news and optional synthesis
+- Context: a list of raw passages is difficult to read and mover-only news
+  misses other financial developments.
+- Decision: show named companies and a chart of the five largest comparable
+  moves, with recent company coverage and cited financial headlines and source
+  summaries. Tag general-feed news against the full universe while keeping
+  per-company requests bounded to the movers. The local brief is free;
+  AI-written synthesis remains optional and explicitly consented.
+- Alternatives: a model-only report or ranking headlines as objectively
+  important. Trade-offs: local text is template-based and market news is
+  selected by recency, not importance; same-company coverage is not proof of
+  causation. Feed availability and model factual accuracy remain limitations.
+
+## 035 - Full market charts and unusual-move analysis
+- Context: the daily brief must cover all available stock movements and flag
+  unusual changes, not just the five largest percentages.
+- Decision: display CAC 40 prices in EUR, chart all available losers and
+  winners separately, and highlight every absolute z-score above 2. Use the
+  existing preceding-60-return z-score and fetch up to 160 calendar days of
+  missing prices when needed. Refresh related public sources for the five
+  largest moves and all unusual scores. Require explicit consent for the
+  AI-written brief; retain optional generation for individual questions.
+- Alternatives: keep the five-mover chart or infer causes from co-occurring
+  headlines. Trade-offs: wider refreshes can take longer and the model call
+  costs money. Historical gaps, zero volatility and source limitations remain
+  visible; source attribution is not independently verified. Prices are
+  displayed in EUR by project convention, not by stored currency metadata.
+
+## 036 - Summary-first daily brief
+- Context: long movement charts and source excerpts bury the daily narrative.
+- Decision: put the cited AI summary first, ask for concise connected prose,
+  and show compact, side-by-side loss and gain charts with each z-score.
+  Keep company coverage and market news in expandable sections; stack the
+  charts on narrow screens.
+- Alternatives: keep the full evidence ahead of the summary or omit supporting
+  coverage. Trade-offs: sources require an extra click, and the bounded model
+  output and available evidence still limit the detail and reliability of the
+  narrative.
+
+## 037 - Relevant daily news and mover history
+- Context: five recent general headlines can include unrelated companies and
+  omit relevant stories, while two articles per mover miss useful context.
+- Decision: send all available report-day news matched by CAC 40 company
+  aliases or tags and market-wide topic rules, plus the previous six days of
+  news for the five largest moves and all |z| > 2 stocks. Prioritize mover
+  coverage, deduplicate multi-company articles, and instruct the model not to
+  discuss non-CAC 40 companies. RSS refresh returns all matching feed entries
+  for the window rather than its usual result cap.
+- Alternatives: keep only five headlines or add a paid model-based relevance
+  classifier. Trade-offs: local rules and model instructions are imperfect;
+  feed retention and availability limit coverage. Uncapped article counts
+  increase token costs and may exceed the model's context window.
+
+## 038 - Daily brief market overview
+- Context: a stock-only brief lacks the broader index and market indicators.
+- Decision: refresh the four user-confirmed Yahoo factors in the brief, retain
+  their existing separate Parquet storage, and show the CAC 40's daily closes
+  over the rolling year ending on the effective report date. Show the index
+  change and existing 60-return z-score, plus VIX, EUR/USD and Brent levels and
+  changes. Provide cited indicator evidence to the summary and label stale or
+  missing observations and incomplete chart history. Exclude current-Paris-day
+  non-CAC factor bars until the next day because those sessions may still be open.
+- Alternatives: use static data or add a charting/provider dependency.
+  Trade-offs: Yahoo history may be incomplete, factor closes have different
+  market hours, and the continuous Brent future is not the spot price.
+
+## 039 - Larger bounded summary output
+- Context: the expanded daily brief exceeded the former 600-token completion
+  limit and was rejected as incomplete.
+- Decision: allow up to 1,600 completion tokens and request concise structured
+  statements within the existing validation limits. Keep incomplete responses
+  explicit and do not automatically repeat a truncated paid request.
+- Alternatives: keep the previous limit or automatically retry truncated
+  answers. Trade-off: longer generated answers can incur higher costs.
+
+## 040 - Schema-constrained generated answers
+- Context: valid JSON alone did not ensure that a generated brief matched the
+  application answer schema.
+- Decision: request strict structured output using the Pydantic answer schema
+  and continue validating it and the cited IDs locally. Report safe validation
+  error types without returning the generated content.
+- Alternatives: rely on prompting or silently repair malformed output.
+  Trade-off: the configured model must support strict structured outputs and the
+  schema's string and array constraints; refusals and incomplete outputs still
+  need explicit handling.
+
+## 041 - Interactive daily-direction chart
+- Context: users need to inspect individual CAC 40 closes and see daily
+  indicator direction at a glance.
+- Decision: color the index line and indicator values by their daily change,
+  and let users inspect the nearest available daily close by pointer, touch or
+  keyboard. Keep unavailable or unchanged moves neutral.
+- Alternatives: add charting dependencies or more indicator charts. Trade-off:
+  the chart shows observed closes, not interpolated values for non-trading days;
+  color denotes direction rather than investment merit or risk.
+
+## 042 - Inspectable generation exchange
+- Context: users want to see the actual model input, output and complete
+  supplied evidence rather than a fictional example.
+- Decision: return successful OpenAI request and response bodies with the
+  assistant result and show them and the evidence in collapsed sections.
+  Exclude HTTP headers, including credentials, and do not persist the exchange.
+- Alternatives: log requests on the server or reconstruct a simplified
+  example. Trade-offs: the response is larger and exposes question and evidence
+  text to the API client; failed requests retain the existing safe error handling.
+
+## 043 - Separate market and news summaries
+- Context: users want both market moves with related coverage and a brief
+  summary of all relevant report-day news, including on busy days.
+- Decision: generate the market summary once, then summarize report-day news
+  in batches of up to eight articles. Require every batch's article IDs to be
+  cited, show both sections and every provider exchange, and sum token usage.
+- Alternatives: one bounded call that may omit stories. Trade-offs: additional
+  calls increase latency and cost; a failed or incomplete batch fails the brief.
+  Citation coverage cannot verify factual support, and source coverage and
+  relevance filtering remain imperfect.
+
+## 044 - Recover omitted news citations
+- Context: a model can omit an article ID even when most of a news batch is
+  valid, causing the whole daily brief to fail.
+- Decision: retain cited statements, retry only omitted items once per batch,
+  and explicitly list any still-unsummarized articles with source links.
+  Include retry usage and exchanges in the reported totals and inspection UI.
+- Alternatives: reject the entire brief or retry without a limit. Trade-offs:
+  retries can increase cost and latency; incomplete summaries remain clearly
+  identified, and provider or schema errors still fail explicitly.
+
+## 045 - Refresh company-question filings
+- Context: company questions searched only the existing index, and the AMF
+  quarterly-reporting subtype could be skipped even when a Q1 release existed.
+- Decision: recognize quarterly-reporting filings, and when no filing passage
+  matches a question, refresh and index bounded AMF PDFs for the selected
+  verified issuer. Recognized unambiguous quarter-and-year requests restrict
+  filing titles to that period; all refreshes honor the Paris as-of cutoff.
+  Reuse the brief's limits, indexing and shared lock without paid embeddings.
+- Alternatives: require manual ingestion or always refresh every question.
+  Trade-offs: missing filings add network latency, coverage and PDF extraction
+  are limited, and heuristic period matching can miss ambiguous titles.
+
+## 046 - Company price chart and historical news visibility
+- Context: users need company price context and an explanation when older
+  report-day news is missing from approved feeds.
+- Decision: show a rolling-year company chart using stored or bounded Yahoo
+  closes, without overwriting existing rows; report gaps and refresh failures.
+  Keep the approved RSS sources and visibly explain missing historical coverage.
+  Replace assistant checkboxes with explicit evidence-only and AI actions,
+  retaining the privacy and cost notice.
+- Alternatives: assume RSS is a historical archive, introduce a new news
+  provider, or silently send every question to an AI model.
+- Trade-offs: RSS cannot guarantee past coverage; price refresh adds latency,
+  and the chart can remain incomplete when the source has gaps.

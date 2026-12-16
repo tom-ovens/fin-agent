@@ -31,6 +31,62 @@ class ExtractedPdfPage(BaseModel):
     extraction_status: Literal["ok", "low_text"]
 
 
+class ExtractedPdfTable(BaseModel):
+    """Unverified table cells and their position on a physical PDF page."""
+
+    model_config = ConfigDict(frozen=True)
+
+    bbox: tuple[float, float, float, float]
+    header: list[str | None]
+    external_header: bool
+    rows: list[list[str | None]]
+
+
+class PdfPageInspection(BaseModel):
+    """Page text and table detection, without changing indexed text."""
+
+    model_config = ConfigDict(frozen=True)
+
+    page: ExtractedPdfPage
+    tables: list[ExtractedPdfTable]
+
+
+def inspect_pdf_page(path: Path, page_number: int) -> PdfPageInspection:
+    """Inspect one PDF page locally; detected table cells require source verification."""
+    if not path.is_file():
+        raise FileNotFoundError(f"PDF not found: {path}")
+    if page_number < 1:
+        raise ValueError("Page numbers start at 1")
+    with pymupdf.open(path) as document:
+        if page_number > len(document):
+            raise ValueError(f"Page {page_number} exceeds the document's {len(document)} pages")
+        page = document[page_number - 1]
+        text = page.get_text("text", sort=True).strip()
+        non_whitespace_count = sum(not character.isspace() for character in text)
+        extracted = ExtractedPdfPage(
+            page_number=page_number,
+            page_label=_page_label(text),
+            text=text,
+            extractor_version=pymupdf.VersionBind,
+            extraction_status=(
+                "low_text" if non_whitespace_count < LOW_TEXT_CHARACTER_THRESHOLD else "ok"
+            ),
+        )
+        found = page.find_tables()
+        if found is None:
+            raise RuntimeError(f"Table detection failed on page {page_number}")
+        tables = [
+            ExtractedPdfTable(
+                bbox=tuple(table.bbox),
+                header=table.header.names,
+                external_header=table.header.external,
+                rows=table.extract(),
+            )
+            for table in found.tables
+        ]
+    return PdfPageInspection(page=extracted, tables=tables)
+
+
 def extract_pdf_pages(path: Path) -> list[ExtractedPdfPage]:
     """Extract text from each physical page without attempting OCR or table recovery."""
     if not path.is_file():

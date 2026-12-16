@@ -3,8 +3,11 @@ import json
 import math
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, date, datetime
 
+import httpx
 import pandas as pd
+import pymupdf
 import pytest
 from fastapi.testclient import TestClient
 
@@ -12,6 +15,12 @@ from finagent.api.app import create_app
 from finagent.api.eval_models import EvaluationResult, VariantResult
 from finagent.api.pooled import Pool, PoolCandidate, Rank, _score
 from finagent.api.service import RetrievalService
+from finagent.assistant import GeneratedAnswer, Statement, TokenUsage
+from finagent.brief_refresh import BriefRefresher
+from finagent.filings.models import Filing, LicenseAttribution
+from finagent.market.yahoo import OUTPUT_COLUMNS
+from finagent.news.base import NewsItem
+from finagent.news.storage import upsert_news
 from finagent.retrieval.embeddings import SMALL_MODEL, EmbeddingCache, OpenAIEmbeddingProvider
 
 
@@ -115,6 +124,11 @@ def _fixture_service(tmp_path):
     return service
 
 
+class _NoQuestionRefresh:
+    def refresh_question_filings(self, retrieval, ticker, since, target, *, quarter):
+        return retrieval, []
+
+
 def test_search_requires_ticker(tmp_path):
     app = create_app(root=tmp_path, service=_fixture_service(tmp_path))
     client = TestClient(app)
@@ -122,6 +136,598 @@ def test_search_requires_ticker(tmp_path):
     response = client.get("/search", params={"q": "chiffre d'affaires"})
 
     assert response.status_code == 422
+
+
+def test_search_alias_is_not_visible_before_its_publication_date(tmp_path):
+    service = _fixture_service(tmp_path)
+    alias = service.sources.iloc[[0]].copy()
+    alias["ticker"] = "AI.PA"
+    alias["published_at"] = pd.Timestamp("2026-05-04T10:00:00Z")
+    service.sources = pd.concat([service.sources, alias], ignore_index=True)
+    client = TestClient(create_app(root=tmp_path, service=service))
+    early = client.get(
+        "/search", params={"q": "LVMH", "ticker": "AI.PA", "as_of": "2026-05-03", "mode": "bm25"}
+    ).json()
+    later = client.get(
+        "/search", params={"q": "LVMH", "ticker": "AI.PA", "as_of": "2026-05-04", "mode": "bm25"}
+    ).json()
+    assert not early["results"]
+    assert later["results"]
+
+
+def test_assistant_local_evidence_date_filter_and_price_history(tmp_path):
+    service = _fixture_service(tmp_path)
+    news = service.chunks.iloc[0].copy()
+    news["chunk_id"] = "chunk:news"
+    news["chunk_content_hash"] = "news-hash"
+    news["parent_chunk_ids"] = '["news:fixture:0"]'
+    news["source_type"] = "news"
+    news["text"] = "chiffre affaires news fixture"
+    service.chunks = pd.concat([service.chunks, news.to_frame().T], ignore_index=True)
+    prices_path = tmp_path / "data" / "parquet" / "prices.parquet"
+    prices_path.parent.mkdir(parents=True)
+    pd.DataFrame(
+        [
+            {"ticker": "MC.PA", "date": "2026-04-30", "close": 100.0},
+            {"ticker": "MC.PA", "date": "2026-05-01", "close": 110.0},
+            {"ticker": "MC.PA", "date": "2026-05-02", "close": 200.0},
+        ]
+    ).to_parquet(prices_path)
+    app = create_app(root=tmp_path, service=service)
+    app.state.question_refresher = _NoQuestionRefresh()
+    client = TestClient(app)
+    payload = {"ticker": "MC.PA", "question": "chiffre affaires", "as_of": "2026-05-01"}
+    early = client.post("/assistant/answer", json=payload)
+    assert early.status_code == 200
+    data = early.json()
+    assert data["status"] == "evidence_only"
+    assert [item["kind"] for item in data["evidence"]] == ["price"]
+    assert "110.0000" in data["evidence"][0]["text"]
+    assert "10.00%" in data["evidence"][0]["text"]
+    assert "200.0000" not in data["evidence"][0]["text"]
+    assert "110.0000 EUR" in data["evidence"][0]["text"]
+    payload["as_of"] = "2026-05-02"
+    later = client.post("/assistant/answer", json=payload).json()
+    assert any(item["kind"] == "filing" for item in later["evidence"])
+    assert any(item["kind"] == "news" for item in later["evidence"])
+    assert "MC.PA" in {item["ticker"] for item in client.get("/assistant/tickers").json()}
+    assert (
+        client.post("/assistant/answer", json={**payload, "ticker": "INVALID"}).status_code == 422
+    )
+
+
+def test_company_question_cites_matching_quarter_alias(tmp_path):
+    service = _fixture_service(tmp_path)
+    service.chunks.loc[0, "published_at"] = pd.Timestamp("2026-05-04T10:00:00Z")
+    service.filings["ticker"] = "MC.PA"
+    service.filings.loc[0, "title"] = "2025 annual report"
+    service.filings = pd.concat(
+        [
+            service.filings,
+            pd.DataFrame(
+                [{"filing_id": "MC.PA:q1", "ticker": "MC.PA", "title": "Q1 2026 results"}]
+            ),
+        ],
+        ignore_index=True,
+    )
+    alias = service.sources.iloc[[0]].copy()
+    alias["source_record_id"] = "MC.PA:q1"
+    alias["published_at"] = pd.Timestamp("2026-05-01T10:00:00Z")
+    alias["source_url"] = "https://example.test/q1.pdf"
+    alias["source_locator"] = "MC.PA:q1#p3"
+    service.sources = pd.concat([service.sources, alias], ignore_index=True)
+    app = create_app(root=tmp_path, service=service)
+    app.state.question_refresher = _NoQuestionRefresh()
+    client = TestClient(app)
+    early = client.post(
+        "/assistant/answer",
+        json={"ticker": "MC.PA", "question": "LVMH chiffre Q1 2026", "as_of": "2026-04-30"},
+    ).json()
+    assert early["status"] == "insufficient_evidence"
+    result = client.post(
+        "/assistant/answer",
+        json={"ticker": "MC.PA", "question": "LVMH chiffre Q1 2026", "as_of": "2026-05-02"},
+    ).json()
+    assert result["evidence"][0]["title"] == "Q1 2026 results"
+    assert result["evidence"][0]["published_at"].startswith("2026-05-01")
+    assert result["evidence"][0]["source_link"] == "https://example.test/q1.pdf#page=3"
+
+
+def test_assistant_generation_checks_citations_and_does_not_call_on_missing_evidence(tmp_path):
+    service = _fixture_service(tmp_path)
+    app = create_app(root=tmp_path, service=service)
+    app.state.question_refresher = _NoQuestionRefresh()
+
+    class FakeProvider:
+        def __init__(self):
+            self.calls = 0
+            self.citations = ["S1"]
+
+        def generate(self, question, evidence):
+            self.calls += 1
+            assert question.startswith("As of 2026-05-02:")
+            return (
+                GeneratedAnswer(
+                    insufficient_evidence=False,
+                    statements=[Statement(text="Supported statement", source_ids=self.citations)],
+                ),
+                "fixture-model",
+                TokenUsage(input_tokens=42, output_tokens=7),
+                None,
+            )
+
+    provider = FakeProvider()
+    app.state.answer_provider = provider
+    client = TestClient(app)
+    payload = {
+        "ticker": "MC.PA",
+        "question": "chiffre affaires",
+        "as_of": "2026-05-02",
+        "generate": True,
+    }
+    response = client.post("/assistant/answer", json=payload)
+    assert response.status_code == 200
+    assert response.json()["statements"][0]["source_ids"] == ["S1"]
+    assert response.json()["usage"]["input_tokens"] == 42
+    provider.citations = ["S99"]
+    assert client.post("/assistant/answer", json=payload).status_code == 502
+    no_evidence = client.post("/assistant/answer", json={**payload, "as_of": "2020-01-01"})
+    assert no_evidence.json()["status"] == "insufficient_evidence"
+    assert provider.calls == 2
+
+
+def test_company_question_fetches_missing_quarterly_filing_and_reuses_it(tmp_path, monkeypatch):
+    service = _fixture_service(tmp_path)
+    stock = service.stocks["AC.PA"]
+    old_chunk = service.chunks.iloc[0].copy()
+    old_chunk["chunk_id"] = "chunk:old-accor"
+    old_chunk["parent_chunk_ids"] = '["AC:old#p1"]'
+    old_chunk["ticker"] = stock.ticker
+    old_chunk["published_at"] = pd.Timestamp("2025-04-23T16:00:00Z")
+    old_chunk["source_locator"] = "AC:old#p1"
+    old_chunk["text"] = "Accor Q1 results for 2025."
+    service.chunks = pd.concat([service.chunks, old_chunk.to_frame().T], ignore_index=True)
+    old_source = service.sources.iloc[0].copy()
+    old_source["chunk_id"] = old_chunk["chunk_id"]
+    old_source["source_record_id"] = "AC:old"
+    old_source["ticker"] = stock.ticker
+    old_source["published_at"] = old_chunk["published_at"]
+    service.sources = pd.concat([service.sources, old_source.to_frame().T], ignore_index=True)
+    service.filings = pd.concat(
+        [
+            service.filings,
+            pd.DataFrame(
+                [{"filing_id": "AC:old", "ticker": stock.ticker, "title": "Q1 2025 Results"}]
+            ),
+        ],
+        ignore_index=True,
+    )
+    pdf = tmp_path / "fixture.pdf"
+    with pymupdf.open() as document:
+        page = document.new_page()
+        page.insert_text(
+            (72, 72),
+            "Accor Q1 2026 results. Fixture revenue was 100 million euros for the quarter.",
+        )
+        document.save(pdf)
+    content_hash = hashlib.sha256(pdf.read_bytes()).hexdigest()
+
+    def filing(identifier, title, published):
+        return Filing(
+            filing_id=f"AMF:{identifier}",
+            record_id=identifier,
+            dissemination_code="AMF",
+            uin=identifier,
+            issuer_name=stock.name,
+            isin=stock.isin,
+            ticker=stock.ticker,
+            doc_type="results_release",
+            title=title,
+            reporting_period="Q1 2026",
+            published_at=published,
+            fetched_at=datetime(2026, 5, 2, tzinfo=UTC),
+            metadata_url="https://example.test/metadata",
+            attachment_url="https://example.test/filing.pdf",
+            attachment_filename="filing.pdf",
+            raw_path=pdf,
+            content_hash=content_hash,
+            license_attribution=LicenseAttribution(
+                dataset="fixture",
+                download_url="https://example.test/filing.pdf",
+                filename="filing.pdf",
+                file_date=published.date(),
+            ),
+        )
+
+    filings = [
+        filing("q1", "Q1 2026 Press Release", datetime(2026, 4, 23, 16, tzinfo=UTC)),
+        filing("q3", "Q3 2026 Press Release", datetime(2026, 4, 24, 16, tzinfo=UTC)),
+    ]
+    searches = []
+    downloads = []
+
+    class FakeFilings:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def list_filings(self, isins, since, *, until):
+            searches.append((isins, since, until))
+            return [item for item in filings if since <= item.published_at.date() <= until]
+
+        def download(self, item):
+            downloads.append(item.filing_id)
+            return item
+
+    monkeypatch.setattr("finagent.brief_sources.InfoFinanciereProvider", FakeFilings)
+    app = create_app(root=tmp_path, service=service)
+    client = TestClient(app)
+    payload = {
+        "ticker": "AC.PA",
+        "question": "What were the Q1 2026 results?",
+        "as_of": "2026-04-01",
+    }
+    before_period = client.post("/assistant/answer", json={**payload, "as_of": "2025-12-31"}).json()
+    assert before_period["status"] == "insufficient_evidence"
+    assert not searches
+    early = client.post("/assistant/answer", json=payload).json()
+    assert early["status"] == "insufficient_evidence"
+    assert not downloads
+    result = client.post("/assistant/answer", json={**payload, "as_of": "2026-05-02"}).json()
+    assert result["status"] == "evidence_only"
+    assert downloads == ["AMF:q1"]
+    assert len(result["evidence"]) == 1
+    assert result["evidence"][0]["title"] == "Q1 2026 Press Release"
+    assert result["evidence"][0]["company_name"] == "Accor"
+    assert "100 million" in result["evidence"][0]["text"]
+    assert searches[-1] == ([stock.isin], date(2026, 1, 1), date(2026, 5, 2))
+    repeated = client.post("/assistant/answer", json={**payload, "as_of": "2026-05-02"}).json()
+    assert repeated["evidence"] == result["evidence"]
+    assert len(searches) == 2
+    assert downloads == ["AMF:q1"]
+    assert app.state.evaluation_service.retrieval is app.state.retrieval_service
+    assert app.state.pool_service.retrieval is app.state.retrieval_service
+
+    class AnswerProvider:
+        def generate(self, question, evidence):
+            assert "Accor (AC.PA)" in question
+            assert evidence[0].title == "Q1 2026 Press Release"
+            return (
+                GeneratedAnswer(
+                    insufficient_evidence=False,
+                    statements=[Statement(text="Fixture results.", source_ids=[evidence[0].id])],
+                ),
+                "fixture",
+                TokenUsage(input_tokens=10, output_tokens=5),
+                None,
+            )
+
+    app.state.answer_provider = AnswerProvider()
+    answer = client.post(
+        "/assistant/answer", json={**payload, "as_of": "2026-05-02", "generate": True}
+    ).json()
+    assert answer["status"] == "generated"
+    assert answer["statements"][0]["source_ids"] == [answer["evidence"][0]["id"]]
+    assert len(searches) == 2
+
+
+@pytest.mark.parametrize(
+    ("question", "expected_since"),
+    [
+        ("What were Q1 2026 results?", date(2026, 1, 1)),
+        ("What were the results?", date(2025, 5, 2)),
+    ],
+)
+def test_company_question_reports_official_filing_refresh_failure(
+    tmp_path, monkeypatch, question, expected_since
+):
+    searches = []
+
+    class FailedFilings:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def list_filings(self, isins, since, *, until):
+            searches.append((since, until))
+            raise OSError("fixture AMF unavailable")
+
+    monkeypatch.setattr("finagent.brief_sources.InfoFinanciereProvider", FailedFilings)
+    app = create_app(root=tmp_path, service=_fixture_service(tmp_path))
+    result = (
+        TestClient(app)
+        .post(
+            "/assistant/answer",
+            json={
+                "ticker": "AC.PA",
+                "question": question,
+                "as_of": "2026-05-02",
+                "generate": True,
+            },
+        )
+        .json()
+    )
+    assert result["status"] == "insufficient_evidence"
+    assert any("fixture AMF unavailable" in warning for warning in result["warnings"])
+    assert result["provider_exchange"] is None
+    assert searches == [(expected_since, date(2026, 5, 2))]
+
+
+def test_daily_brief_uses_only_target_date_and_surfaces_missing_data(tmp_path):
+    service = _fixture_service(tmp_path)
+    prices_path = tmp_path / "data" / "parquet" / "prices.parquet"
+    prices_path.parent.mkdir(parents=True)
+    pd.DataFrame(
+        [
+            {"ticker": ticker, "date": day, "close": close}
+            for ticker, day, close in [
+                ("MC.PA", "2026-05-01", 100.0),
+                ("MC.PA", "2026-05-02", 110.0),
+                ("MC.PA", "2026-05-03", 200.0),
+                ("AI.PA", "2026-05-01", 100.0),
+                ("AI.PA", "2026-05-02", 95.0),
+            ]
+        ]
+    ).to_parquet(prices_path)
+
+    class EmptyProvider:
+        def fetch_prices(self, tickers, start, end=None):
+            return pd.DataFrame(columns=OUTPUT_COLUMNS)
+
+    class NoSources:
+        def refresh(self, retrieval, tickers, target):
+            return retrieval, []
+
+    class FakeGeneration:
+        def __init__(self):
+            self.calls = 0
+
+        def generate(self, question, evidence):
+            self.calls += 1
+            return (
+                GeneratedAnswer(
+                    insufficient_evidence=False,
+                    statements=[Statement(text="Fixture summary", source_ids=[evidence[0].id])],
+                ),
+                "fixture",
+                TokenUsage(input_tokens=10, output_tokens=5),
+                None,
+            )
+
+    app = create_app(root=tmp_path, service=service)
+    app.state.brief_refresher = BriefRefresher(EmptyProvider(), NoSources())
+    provider = FakeGeneration()
+    app.state.answer_provider = provider
+    client = TestClient(app)
+    assert client.post("/assistant/brief", json={"date": "2026-05-02"}).status_code == 422
+    assert (
+        client.post("/assistant/brief", json={"date": "2026-05-02", "generate": False}).status_code
+        == 422
+    )
+    response = client.post("/assistant/brief", json={"date": "2026-05-02", "generate": True}).json()
+    assert response["status"] == "generated"
+    assert [item["ticker"] for item in response["evidence"] if item["kind"] == "price"] == [
+        "MC.PA",
+        "AI.PA",
+    ]
+    assert "200.0000" not in json.dumps(response)
+    assert any("do not establish the cause" in warning for warning in response["warnings"])
+    fallback = client.post("/assistant/brief", json={"date": "2026-05-04", "generate": True}).json()
+    assert fallback["effective_date"] == "2026-05-03"
+    assert fallback["requested_date"] == "2026-05-04"
+    missing = client.post("/assistant/brief", json={"date": "2026-04-29", "generate": True})
+    assert missing.json()["status"] == "insufficient_evidence"
+    assert missing.json()["provider_exchange"] is None
+    assert provider.calls == 2
+
+
+@pytest.mark.parametrize("insufficient", [False, True])
+def test_daily_brief_returns_actual_openai_bodies_and_all_evidence(
+    tmp_path, monkeypatch, insufficient
+):
+    service = _fixture_service(tmp_path)
+    prices_path = tmp_path / "data" / "parquet" / "prices.parquet"
+    prices_path.parent.mkdir(parents=True)
+    pd.DataFrame(
+        [
+            {"ticker": "MC.PA", "date": "2026-05-01", "close": 100.0},
+            {"ticker": "MC.PA", "date": "2026-05-02", "close": 110.0},
+        ]
+    ).to_parquet(prices_path)
+    app = create_app(root=tmp_path, service=service)
+
+    class Refresher:
+        def prepare(self, retrieval, target):
+            return target, retrieval, []
+
+    app.state.brief_refresher = Refresher()
+    client = TestClient(app)
+    monkeypatch.setenv("OPENAI_API_KEY", "fixture-secret")
+    sent = []
+    response_body = json.dumps(
+        {
+            "choices": [
+                {
+                    "finish_reason": "stop",
+                    "message": {
+                        "content": json.dumps(
+                            {
+                                "insufficient_evidence": insufficient,
+                                "statements": []
+                                if insufficient
+                                else [{"text": "Fixture summary.", "source_ids": ["S1"]}],
+                            }
+                        )
+                    },
+                }
+            ],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+        },
+        indent=2,
+    )
+
+    def handler(request):
+        sent.append(request)
+        return httpx.Response(200, text=response_body)
+
+    http_client = httpx.Client
+    monkeypatch.setattr(
+        httpx,
+        "Client",
+        lambda **kwargs: http_client(transport=httpx.MockTransport(handler), **kwargs),
+    )
+    response = client.post("/assistant/brief", json={"date": "2026-05-02", "generate": True})
+    assert response.status_code == 200
+    result = response.json()
+    assert result["status"] == ("insufficient_evidence" if insufficient else "generated")
+    exchange = result["provider_exchange"]
+    assert exchange["request_body"].encode("utf-8") == sent[0].content
+    assert exchange["response_body"] == response_body
+    assert "fixture-secret" not in json.dumps(result)
+    context = json.loads(json.loads(exchange["request_body"])["messages"][1]["content"])
+    assert [item["id"] for item in context["evidence"]] == [
+        item["id"] for item in result["evidence"]
+    ]
+
+
+def test_daily_brief_publishes_refreshed_search_service(tmp_path):
+    original = _fixture_service(tmp_path)
+    updated = _fixture_service(tmp_path)
+
+    class Refresher:
+        def prepare(self, retrieval, requested):
+            assert retrieval is original
+            return None, updated, ["Price data unavailable."]
+
+    app = create_app(root=tmp_path, service=original)
+    app.state.brief_refresher = Refresher()
+    result = (
+        TestClient(app)
+        .post("/assistant/brief", json={"date": "2026-05-04", "generate": True})
+        .json()
+    )
+    assert result["status"] == "insufficient_evidence"
+    assert "Price data unavailable." in result["warnings"]
+    assert app.state.retrieval_service is updated
+    assert app.state.evaluation_service.retrieval is updated
+    assert app.state.pool_service.retrieval is updated
+
+
+def test_daily_brief_includes_company_names_and_recent_market_news(tmp_path):
+    service = _fixture_service(tmp_path)
+    path = tmp_path / "data" / "parquet" / "prices.parquet"
+    path.parent.mkdir(parents=True)
+    pd.DataFrame(
+        [
+            {"ticker": ticker, "date": day, "close": close}
+            for ticker, day, close in [
+                ("MC.PA", "2026-05-01", 100),
+                ("MC.PA", "2026-05-02", 110),
+                ("AI.PA", "2026-05-01", 100),
+                ("AI.PA", "2026-05-02", 95),
+            ]
+        ]
+    ).to_parquet(path)
+    news = [
+        NewsItem(
+            uuid=identifier,
+            title=title,
+            description="A public summary.",
+            url=f"https://example.test/{identifier}",
+            source="Fixture",
+            language="en",
+            published_at=datetime.fromisoformat(timestamp),
+            date_estimated=identifier == "recent",
+            tickers=["SAN.PA"],
+        )
+        for identifier, title, timestamp in [
+            ("recent", "Sanofi reports results", "2026-05-02T18:00:00+00:00"),
+            ("future", "Later story", "2026-05-02T22:30:00+00:00"),
+            ("old", "Old story", "2026-04-25T18:00:00+00:00"),
+        ]
+    ]
+    upsert_news(news, tmp_path / "data" / "parquet" / "news.parquet")
+
+    class NoPrices:
+        def fetch_prices(self, tickers, start, end=None):
+            return pd.DataFrame(columns=OUTPUT_COLUMNS)
+
+    class NoSources:
+        def refresh(self, retrieval, tickers, target):
+            return retrieval, []
+
+    class CapturingProvider:
+        def __init__(self):
+            self.news_calls = 0
+
+        def generate(self, question, evidence):
+            if evidence[0].kind != "news":
+                self.question = question
+                self.evidence = evidence
+            else:
+                self.news_calls += 1
+                if self.news_calls == 1:
+                    return (
+                        GeneratedAnswer(insufficient_evidence=True, statements=[]),
+                        "fixture",
+                        TokenUsage(input_tokens=10, output_tokens=5),
+                        None,
+                    )
+            return (
+                GeneratedAnswer(
+                    insufficient_evidence=False,
+                    statements=[
+                        Statement(text="Fixture summary.", source_ids=[item.id])
+                        for item in (evidence if evidence[0].kind == "news" else evidence[:1])
+                    ],
+                ),
+                "fixture",
+                TokenUsage(input_tokens=10, output_tokens=5),
+                None,
+            )
+
+    app = create_app(root=tmp_path, service=service)
+    app.state.brief_refresher = BriefRefresher(NoPrices(), NoSources())
+    provider = CapturingProvider()
+    app.state.answer_provider = provider
+    client = TestClient(app)
+    payload = {"date": "2026-05-02", "generate": True}
+    response = client.post("/assistant/brief", json=payload).json()
+    assert response["status"] == "generated"
+    assert provider.news_calls == 2
+    assert response["news_unsummarized_ids"] == []
+    assert response["usage"] == {"input_tokens": 30, "output_tokens": 15}
+    movers = response["brief"]["movers"]
+    assert [item["company_name"] for item in movers] == [
+        service.stocks["MC.PA"].name,
+        service.stocks["AI.PA"].name,
+    ]
+    assert [round(item["change_percent"]) for item in movers] == [10, -5]
+    evidence = {item["id"]: item for item in response["evidence"]}
+    headlines = [evidence[id]["title"] for id in response["brief"]["market_news_ids"]]
+    assert headlines == ["Sanofi reports results"]
+    assert evidence[response["brief"]["market_news_ids"][0]]["date_estimated"]
+    assert evidence[movers[0]["price_evidence_id"]]["kind"] == "price"
+    assert any("automatic rules" in warning for warning in response["warnings"])
+
+    generated = client.post("/assistant/brief", json={**payload, "generate": True}).json()
+    assert generated["status"] == "generated"
+    assert "Do not infer causation" in provider.question
+    assert "human-readable daily market summary" in provider.question
+    assert "connected prose" in provider.question
+    assert provider.evidence[0].company_name == service.stocks["MC.PA"].name
+    assert any(item.title == "Sanofi reports results" for item in provider.evidence)
+    assert generated["news_statements"][0]["source_ids"] == generated["brief"]["market_news_ids"]
 
 
 def test_tickers_cors_allows_only_the_frontend_origin(tmp_path):
@@ -630,8 +1236,116 @@ def test_pooled_judgments_deduplicate_undo_and_carry_over(tmp_path, monkeypatch)
     assert pilot.read_bytes() == original
 
 
+def test_short_review_is_fixed_blind_and_respects_judgments_and_undo(tmp_path):
+    client, _, pilot = _eval_client(tmp_path)
+    original = pilot.read_bytes()
+    assert client.get("/eval/quick-review/next").json() is None
+    assert client.post("/eval/quick-review").status_code == 422
+    assert (
+        client.post("/eval/pools/pilot-01", json={"variants": ["bm25"], "depth": 10}).status_code
+        == 201
+    )
+    pool_path = pilot.parent / "pools.jsonl"
+    original_pool = pool_path.read_bytes()
+    queue = client.post("/eval/quick-review").json()
+    assert len(queue["items"]) == 1
+    queue_path = pilot.parent / "quick_review.jsonl"
+    original_queue = queue_path.read_bytes()
+    assert client.post("/eval/quick-review").json() == queue
+    assert queue_path.read_bytes() == original_queue
+    first = client.get("/eval/quick-review/next").json()
+    assert first["judged"] == 0 and first["total"] == 1
+    assert "ranks" not in json.dumps(first) and "score" not in json.dumps(first)
+    skipped = client.get("/eval/quick-review/next", params={"skip": first["skip_token"]}).json()
+    assert skipped["passage"] is None and skipped["judged"] == 0
+    judgment = {
+        "question_id": first["question"]["id"],
+        "content_hash": first["content_hash"],
+        "chunk_id": first["passage"]["chunk_id"],
+        "label": "yes",
+        "notes": "fixture",
+        "source": first["source"],
+        "reviewer": "reviewer",
+    }
+    assert client.post("/eval/judgments", json=judgment).status_code == 201
+    finished = client.get("/eval/quick-review/next").json()
+    assert finished["judged"] == 1 and finished["passage"] is None
+    judgment["label"] = None
+    assert client.post("/eval/judgments", json=judgment).status_code == 201
+    assert client.get("/eval/quick-review/next").json() == first
+    assert len((pilot.parent / "relevance_judgments.jsonl").read_text().splitlines()) == 2
+    assert queue_path.read_bytes() == original_queue
+    assert pool_path.read_bytes() == original_pool
+    assert pilot.read_bytes() == original
+
+
+def test_short_review_stratifies_excludes_judged_and_does_not_replace_items(tmp_path):
+    client, _, pilot = _eval_client(tmp_path)
+    assert (
+        client.post("/eval/pools/pilot-01", json={"variants": ["bm25"], "depth": 10}).status_code
+        == 201
+    )
+    pool_path = pilot.parent / "pools.jsonl"
+    base = json.loads(pool_path.read_text(encoding="utf-8").splitlines()[0])
+    candidate = base["candidates"][0]
+    snapshots = []
+    for question_id in ("pilot-01", "pilot-02"):
+        pool = dict(base, question_id=question_id, pool_id=f"pool-{question_id}")
+        pool["candidates"] = [dict(candidate, content_hash=f"{question_id}-{i}") for i in range(40)]
+        snapshots.append(pool)
+    with pool_path.open("a", encoding="utf-8") as file:
+        for pool in snapshots:
+            file.write(json.dumps(pool) + "\n")
+    judgment = {
+        "question_id": "pilot-01",
+        "content_hash": "pilot-01-0",
+        "chunk_id": "chunk:a",
+        "label": "yes",
+        "notes": "",
+        "source": "pool",
+        "reviewer": "reviewer",
+        "timestamp": "2026-01-01T00:00:00Z",
+    }
+    journal = pilot.parent / "relevance_judgments.jsonl"
+    journal.write_text(json.dumps(judgment) + "\n", encoding="utf-8")
+    original_journal = journal.read_bytes()
+    original_pools = pool_path.read_bytes()
+    queue = client.post("/eval/quick-review").json()
+    items = queue["items"]
+    assert len(items) == 60
+    assert len({(i["question_id"], i["content_hash"]) for i in items}) == 60
+    assert sum(i["question_id"] == "pilot-01" for i in items) == 30
+    assert all(i["content_hash"] != "pilot-01-0" for i in items)
+    assert [i["question_id"] for i in items[:4]] == ["pilot-02", "pilot-01", "pilot-02", "pilot-01"]
+    assert client.post("/eval/quick-review").json() == queue
+    other, _, other_pilot = _eval_client(tmp_path / "other")
+    (other_pilot.parent / "pools.jsonl").write_bytes(original_pools)
+    (other_pilot.parent / "relevance_judgments.jsonl").write_bytes(original_journal)
+    assert other.post("/eval/quick-review").json()["items"] == items
+    assert journal.read_bytes() == original_journal
+    assert pool_path.read_bytes() == original_pools
+
+
+def test_short_review_survives_pool_extension_and_reports_missing_candidate(tmp_path):
+    client, _, pilot = _eval_client(tmp_path)
+    payload = {"variants": ["bm25"], "depth": 10}
+    client.post("/eval/pools/pilot-01", json=payload).raise_for_status()
+    client.post("/eval/quick-review").raise_for_status()
+    before = client.get("/eval/quick-review/next").json()
+    client.post("/eval/pools/pilot-01", json=payload).raise_for_status()
+    assert client.get("/eval/quick-review/next").json() == before
+    path = pilot.parent / "pools.jsonl"
+    latest = json.loads(path.read_text(encoding="utf-8").splitlines()[-1])
+    latest["candidates"] = []
+    with path.open("a", encoding="utf-8") as file:
+        file.write(json.dumps(latest) + "\n")
+    response = client.get("/eval/quick-review/next")
+    assert response.status_code == 422
+    assert "no longer in the pool" in response.json()["detail"]
+
+
 def test_pool_metrics_strict_lenient_and_unjudged():
-    from datetime import UTC, datetime
+    from datetime import datetime
 
     from finagent.api.pooled import Coverage, Judgment
 

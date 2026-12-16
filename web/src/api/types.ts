@@ -8,6 +8,78 @@ export interface TickerSummary {
   document_types: string[];
 }
 
+export interface AssistantEvidence {
+  id: string;
+  kind: "price" | "factor" | "news" | "filing";
+  ticker: string;
+  company_name: string | null;
+  title: string;
+  text: string;
+  truncated: boolean;
+  published_at: string | null;
+  source_link: string | null;
+  date_estimated: boolean | null;
+  related_tickers: string[];
+}
+
+export interface AssistantTicker {
+  ticker: string;
+  company_name: string;
+}
+
+export interface CompanyPriceHistory {
+  ticker: string;
+  company_name: string;
+  start: string;
+  end: string;
+  history: { date: string; close: number }[];
+  change: number | null;
+  z_score: number | null;
+  warnings: string[];
+}
+
+export interface AssistantResponse {
+  status: "evidence_only" | "generated" | "insufficient_evidence";
+  statements: { text: string; source_ids: string[] }[];
+  news_statements: { text: string; source_ids: string[] }[];
+  news_unsummarized_ids: string[];
+  evidence: AssistantEvidence[];
+  warnings: string[];
+  model: string | null;
+  usage: { input_tokens: number; output_tokens: number } | null;
+  provider_exchange: { request_body: string; response_body: string } | null;
+  news_provider_exchanges: { request_body: string; response_body: string }[];
+  requested_date: string | null;
+  effective_date: string | null;
+  brief: {
+    movers: {
+      ticker: string;
+      company_name: string;
+      change_percent: number;
+      close: number;
+      z_score: number | null;
+      is_focus: boolean;
+      price_evidence_id: string;
+      related_evidence_ids: string[];
+    }[];
+    market_news_ids: string[];
+    factors: {
+      factor: string;
+      symbol: string;
+      description: string;
+      unit: string;
+      close: number | null;
+      as_of: string | null;
+      change: number | null;
+      change_unit: "percent" | "basis_points";
+      z_score: number | null;
+      evidence_id: string | null;
+    }[];
+    cac40_history_start: string | null;
+    cac40_history: { date: string; close: number }[];
+  } | null;
+}
+
 export interface Alias {
   filing_id: string;
   source_url: string;
@@ -194,6 +266,16 @@ export interface NextPassage {
   judged: number;
   total: number;
   content_hash: string | null;
+  passage: ChunkDetail | null;
+  source: "pool" | "manual" | null;
+}
+export interface QuickReviewNext {
+  total: number;
+  judged: number;
+  seconds_per_passage: number;
+  question: EvalQuestion | null;
+  content_hash: string | null;
+  skip_token: string | null;
   passage: ChunkDetail | null;
   source: "pool" | "manual" | null;
 }

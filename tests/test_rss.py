@@ -122,6 +122,35 @@ def test_rss_provider_parses_fixture_tags_items_and_checks_robots(tmp_path):
     assert all(request.headers["user-agent"].startswith("fin-agent/") for request in requests)
 
 
+def test_rss_until_filters_before_limiting_historical_results(tmp_path):
+    headers = []
+
+    def respond(request):
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
+        headers.append(request.headers)
+        return _feed_response(RSS_FIXTURE.read_bytes(), headers={"ETag": '"current"'})
+
+    config_path = tmp_path / "feeds.yaml"
+    _write_config(config_path, "https://news.example/feed.xml")
+    with RssProvider(
+        feeds_path=config_path,
+        state_path=tmp_path / "state.sqlite3",
+        stocks=_stocks(),
+        client=httpx.Client(transport=httpx.MockTransport(respond)),
+        per_host_interval_seconds=0,
+    ) as provider:
+        result = provider.fetch_news(
+            NewsQuery(published_after=date(2025, 1, 1), limit=1), until=date(2025, 1, 2)
+        )
+        full = provider.fetch_news(
+            NewsQuery(published_after=date(2025, 1, 2), limit=1), force=True, all_items=True
+        )
+    assert [item.title for item in result.items] == ["Le total des ventes progresse"]
+    assert len(full.items) == 3
+    assert "if-none-match" not in headers[1]
+
+
 def test_rss_provider_respects_robots_disallow(tmp_path):
     def respond(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/robots.txt":

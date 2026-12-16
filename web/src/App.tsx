@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { getChunk, getTickers, search } from "./api/client";
 import EvaluationPage from "./EvaluationPage";
+import AssistantPage from "./AssistantPage";
 import type {
   ChunkDetail,
   SearchMode,
@@ -17,11 +18,12 @@ interface FullTextState {
 }
 
 export default function App() {
-  const [page, setPage] = useState<"search" | "evaluation">("search");
+  const [page, setPage] = useState<"assistant" | "search" | "evaluation">("assistant");
 
   return (
     <>
       <nav className="main-nav" aria-label="Main navigation">
+        <button type="button" aria-current={page === "assistant" ? "page" : undefined} onClick={() => setPage("assistant")}>Assistant</button>
         <button type="button" aria-current={page === "search" ? "page" : undefined} onClick={() => setPage("search")}>
           Search
         </button>
@@ -29,7 +31,9 @@ export default function App() {
           Evaluation
         </button>
       </nav>
-      {page === "search" ? <SearchPage /> : <EvaluationPage />}
+      {page === "assistant" && <AssistantPage />}
+      {page === "search" && <SearchPage />}
+      {page === "evaluation" && <EvaluationPage />}
     </>
   );
 }

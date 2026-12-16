@@ -1,9 +1,11 @@
 """FastAPI application for the one-screen search demo."""
 
-from datetime import date
+import threading
+from datetime import date, datetime
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import urljoin
+from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -38,10 +40,30 @@ from finagent.api.pooled import (
     PoolRequest,
     PoolService,
     Progress,
+    QuickReviewNext,
+    QuickReviewQueue,
     RevealItem,
     pooled_metrics,
 )
 from finagent.api.service import RetrievalService
+from finagent.assistant import (
+    AssistantDataStatus,
+    AssistantRequest,
+    AssistantResponse,
+    AssistantTicker,
+    BriefRequest,
+    CompanyPriceHistory,
+    brief_evidence,
+    brief_report,
+    company_price_history,
+    latest_price_date,
+    question_evidence,
+    question_filing_refresh_window,
+)
+from finagent.brief_refresh import BriefRefresher
+from finagent.brief_sources import BriefSourceRefresher
+from finagent.generation import OpenAIAnswerProvider, answer_with_evidence, summarize_daily_news
+from finagent.market.yahoo import YahooFinanceProvider
 
 
 def create_app(*, root: Path | None = None, service: RetrievalService | None = None) -> FastAPI:
@@ -55,6 +77,17 @@ def create_app(*, root: Path | None = None, service: RetrievalService | None = N
     app.state.retrieval_service = service or RetrievalService(root=root or Path.cwd())
     app.state.evaluation_service = EvaluationService(app.state.retrieval_service)
     app.state.pool_service = PoolService(app.state.evaluation_service)
+    app.state.answer_provider = OpenAIAnswerProvider()
+    market_provider = YahooFinanceProvider()
+    app.state.brief_refresher = BriefRefresher(market_provider, factor_prices=market_provider)
+    app.state.company_price_refresher = BriefRefresher(market_provider)
+    app.state.question_refresher = BriefSourceRefresher()
+    app.state.brief_lock = threading.Lock()
+
+    def update_retrieval(retrieval: RetrievalService) -> None:
+        app.state.retrieval_service = retrieval
+        app.state.evaluation_service.retrieval = retrieval
+        app.state.pool_service.retrieval = retrieval
 
     def parse_variants(value: str, *, maximum: int, allow_empty: bool = False) -> list[Variant]:
         if not value and allow_empty:
@@ -72,6 +105,130 @@ def create_app(*, root: Path | None = None, service: RetrievalService | None = N
     @app.get("/health", response_model=HealthResponse)
     def health() -> HealthResponse:
         return app.state.retrieval_service.health()
+
+    def resolve_evidence_links(result: AssistantResponse, request: Request) -> AssistantResponse:
+        for item in result.evidence:
+            if item.source_link and item.source_link.startswith("/chunks/"):
+                item.source_link = urljoin(str(request.base_url), item.source_link)
+        return result
+
+    @app.get("/assistant/tickers", response_model=list[AssistantTicker])
+    def assistant_tickers() -> list[AssistantTicker]:
+        return [
+            AssistantTicker(ticker=stock.ticker, company_name=stock.name)
+            for stock in sorted(
+                app.state.retrieval_service.stocks.values(), key=lambda item: item.ticker
+            )
+        ]
+
+    @app.get("/assistant/status", response_model=AssistantDataStatus)
+    def assistant_data_status() -> AssistantDataStatus:
+        today = datetime.now(ZoneInfo("Europe/Paris")).date()
+        return AssistantDataStatus(
+            latest_price_date=latest_price_date(app.state.retrieval_service.root, today)
+        )
+
+    @app.get("/assistant/price-history", response_model=CompanyPriceHistory)
+    def assistant_price_history(ticker: str, as_of: date) -> CompanyPriceHistory:
+        ticker = ticker.strip().upper()
+        if ticker not in app.state.retrieval_service.stocks:
+            raise HTTPException(status_code=422, detail=f"Unknown universe ticker: {ticker}")
+        if not date(1970, 1, 1) <= as_of <= date(2099, 12, 31):
+            raise HTTPException(status_code=422, detail="Invalid as-of date")
+        try:
+            with app.state.brief_lock:
+                root = app.state.retrieval_service.root
+                warnings = app.state.company_price_refresher.refresh_company_prices(
+                    root, ticker, as_of
+                )
+                return company_price_history(app.state.retrieval_service, ticker, as_of, warnings)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/assistant/answer", response_model=AssistantResponse)
+    def answer_question(options: AssistantRequest, request: Request) -> AssistantResponse:
+        try:
+            evidence, warnings = question_evidence(app.state.retrieval_service, options)
+            window = question_filing_refresh_window(options, evidence)
+            if window is not None:
+                with app.state.brief_lock:
+                    retrieval = app.state.retrieval_service
+                    evidence, warnings = question_evidence(retrieval, options)
+                    window = question_filing_refresh_window(options, evidence)
+                    if window is not None:
+                        since, target, quarter = window
+                        retrieval, refresh_warnings = (
+                            app.state.question_refresher.refresh_question_filings(
+                                retrieval, options.ticker.upper(), since, target, quarter=quarter
+                            )
+                        )
+                        update_retrieval(retrieval)
+                        evidence, warnings = question_evidence(retrieval, options)
+                        warnings.extend(refresh_warnings)
+            stock = app.state.retrieval_service.stocks[options.ticker.upper()]
+            result = answer_with_evidence(
+                f"As of {options.as_of}: For {stock.name} ({stock.ticker}), {options.question}",
+                evidence,
+                warnings,
+                generate=options.generate,
+                provider=app.state.answer_provider,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return resolve_evidence_links(result, request)
+
+    @app.post("/assistant/brief", response_model=AssistantResponse)
+    def daily_brief(options: BriefRequest, request: Request) -> AssistantResponse:
+        try:
+            with app.state.brief_lock:
+                actual_date, retrieval, warnings = app.state.brief_refresher.prepare(
+                    app.state.retrieval_service, options.date
+                )
+                update_retrieval(retrieval)
+            evidence, brief_warnings = (
+                brief_evidence(retrieval, actual_date) if actual_date else ([], [])
+            )
+            warnings.extend(brief_warnings)
+            result = answer_with_evidence(
+                f"Write a concise, human-readable daily market summary for {actual_date} in "
+                "connected prose, not a list of every stock. Consider all supplied price changes "
+                "and use company names. Highlight every available absolute 60-return "
+                "z-score above 2, including negative scores, and clearly distinguish missing scores. "
+                "Include relevant CAC 40 index, VIX, EUR/USD and Brent observations from the "
+                "supplied factor evidence, noting the observation date if it is not the report day. "
+                "Their market closing times may differ. "
+                "Discuss CAC 40 companies and relevant market-wide developments only; do not "
+                "discuss non-CAC 40 companies even if mentioned in sources. Prioritize news "
+                "and filings for the largest and unusual moves, including relevant earlier "
+                "news in the supplied seven-day window, citing evidence for each claim. "
+                "If the evidence does not explain a move, say so. "
+                "Do not infer causation from timing or company mention. "
+                "A separate section will summarize report-day news, so focus this section "
+                "on market moves and relevant news or filings. "
+                "News is automatically filtered for relevance, not ranked by importance.",
+                evidence,
+                warnings,
+                generate=options.generate,
+                provider=app.state.answer_provider,
+            )
+            result.requested_date = options.date
+            result.effective_date = actual_date
+            if actual_date and evidence:
+                result.brief = brief_report(retrieval, actual_date, evidence)
+                daily_news_ids = set(result.brief.market_news_ids)
+                summarize_daily_news(
+                    result,
+                    [item for item in evidence if item.id in daily_news_ids],
+                    actual_date,
+                    provider=app.state.answer_provider,
+                )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return resolve_evidence_links(result, request)
 
     @app.get("/tickers", response_model=list[TickerSummary])
     def tickers() -> list[TickerSummary]:
@@ -168,6 +325,25 @@ def create_app(*, root: Path | None = None, service: RetrievalService | None = N
     @app.get("/eval/progress", response_model=list[Progress])
     def eval_progress() -> list[Progress]:
         return app.state.pool_service.progress()
+
+    @app.post("/eval/quick-review", response_model=QuickReviewQueue, status_code=201)
+    def create_quick_review() -> QuickReviewQueue:
+        try:
+            return app.state.pool_service.create_quick_queue()
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/eval/quick-review/next", response_model=QuickReviewNext | None)
+    def next_quick_review(
+        request: Request, skip: Annotated[list[str] | None, Query()] = None
+    ) -> QuickReviewNext | None:
+        try:
+            result = app.state.pool_service.quick_next(set(skip or []))
+        except (KeyError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if result and result.passage and result.passage.source_link.startswith("/chunks/"):
+            result.passage.source_link = urljoin(str(request.base_url), result.passage.source_link)
+        return result
 
     @app.post("/eval/pools/{question_id}", response_model=Pool, status_code=201)
     def build_pool(question_id: str, options: PoolRequest) -> Pool:

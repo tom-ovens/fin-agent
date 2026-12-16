@@ -3,7 +3,7 @@ from datetime import date
 import pandas as pd
 
 from finagent.market.factor_storage import read_factor_prices, upsert_factor_prices
-from finagent.market.factors import load_factors
+from finagent.market.factors import factor_history_start, load_factors
 
 
 def test_loads_only_confirmed_factor_symbols():
@@ -11,6 +11,10 @@ def test_loads_only_confirmed_factor_symbols():
 
     assert {factor.symbol for factor in factors} == {"^FCHI", "BZ=F", "EURUSD=X", "^VIX"}
     assert "yield" not in {factor.factor for factor in factors}
+
+
+def test_factor_history_start_handles_leap_day():
+    assert factor_history_start(date(2024, 2, 29)) == date(2023, 2, 28)
 
 
 def test_factor_storage_is_idempotent_and_keeps_a_separate_schema(tmp_path):

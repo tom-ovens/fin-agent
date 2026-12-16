@@ -17,6 +17,10 @@ import type {
   JudgmentInput,
   Judgment,
   PooledMetrics,
+  QuickReviewNext,
+  AssistantResponse,
+  AssistantTicker,
+  CompanyPriceHistory,
 } from "./types";
 
 const API_BASE_URL =
@@ -33,6 +37,39 @@ async function readJson<T>(response: Response): Promise<T> {
 export async function getTickers(): Promise<TickerSummary[]> {
   const response = await fetch(`${API_BASE_URL}/tickers`);
   return readJson<TickerSummary[]>(response);
+}
+
+export async function askAssistant(options: {
+  ticker: string; question: string; as_of: string; generate: boolean;
+}): Promise<AssistantResponse> {
+  return readJson<AssistantResponse>(await fetch(`${API_BASE_URL}/assistant/answer`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(options),
+  }));
+}
+
+export async function getAssistantTickers(): Promise<AssistantTicker[]> {
+  return readJson<AssistantTicker[]>(await fetch(`${API_BASE_URL}/assistant/tickers`));
+}
+
+export async function getAssistantStatus(): Promise<{ latest_price_date: string | null }> {
+  return readJson<{ latest_price_date: string | null }>(
+    await fetch(`${API_BASE_URL}/assistant/status`),
+  );
+}
+
+export async function getCompanyPriceHistory(ticker: string, asOf: string): Promise<CompanyPriceHistory> {
+  const params = new URLSearchParams({ ticker, as_of: asOf });
+  return readJson<CompanyPriceHistory>(await fetch(`${API_BASE_URL}/assistant/price-history?${params}`));
+}
+
+export async function getDailyBrief(date: string): Promise<AssistantResponse> {
+  return readJson<AssistantResponse>(await fetch(`${API_BASE_URL}/assistant/brief`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ date, generate: true }),
+  }));
 }
 
 export interface SearchOptions {
@@ -152,6 +189,19 @@ export async function getEvalMetrics(variants: EvalVariant[]): Promise<EvalMetri
 
 export async function getPoolProgress(): Promise<PoolProgress[]> {
   return readJson<PoolProgress[]>(await fetch(`${API_BASE_URL}/eval/progress`));
+}
+
+export async function createQuickReview(): Promise<void> {
+  const response = await fetch(`${API_BASE_URL}/eval/quick-review`, { method: "POST" });
+  await readJson<unknown>(response);
+}
+
+export async function getQuickReview(skipped: string[]): Promise<QuickReviewNext | null> {
+  const params = new URLSearchParams();
+  skipped.forEach((value) => params.append("skip", value));
+  return readJson<QuickReviewNext | null>(
+    await fetch(`${API_BASE_URL}/eval/quick-review/next?${params}`),
+  );
 }
 
 export async function buildPool(id: string, variants: EvalVariant[], depth: number): Promise<Pool> {
