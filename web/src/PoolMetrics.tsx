@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { getPooledMetrics } from "./api/client";
 import type { EvalVariant, PooledMetrics, PooledScore, PooledScoreGroup } from "./api/types";
+import { commonLabels, evalLabels, useI18n } from "./i18n";
 
 const methods: EvalVariant[] = ["bm25", "dense_small", "hybrid_small", "dense_large", "hybrid_large"];
 
@@ -26,6 +27,9 @@ function Table({ title, group }: { title: string; group: PooledScoreGroup }) {
 }
 
 export default function PoolMetrics() {
+  const { language } = useI18n();
+  const common = commonLabels[language];
+  const labels = evalLabels[language];
   const [selected, setSelected] = useState<EvalVariant[]>(["bm25", "dense_small", "hybrid_small"]);
   const [metrics, setMetrics] = useState<PooledMetrics | null>(null);
   const [loading, setLoading] = useState(false);
@@ -38,14 +42,14 @@ export default function PoolMetrics() {
     finally { setLoading(false); }
   }
   return <section>
-    <h2>Pooled relevance metrics</h2>
-    <p className="alert">Provisional, small sample. No variant is a winner. Pooled recall depends on the passages found and judged; it can differ in either direction from true corpus recall. Unjudged passages are not known to be irrelevant; displayed scores use them as nonrelevant and report their counts.</p>
-    <p>A short-review sample adds selection bias and leaves many passages unjudged. These figures are not sufficient for a reliable model comparison.</p>
-    <p>Recall and nDCG exclude questions with no judged relevant passage or insufficient pool depth. Unjudged@k is the average count per question. MRR is limited to the stored depth.</p>
-    <fieldset><legend>Variants</legend>{methods.map((method) => <label key={method} className="checkbox-line">
+    <h2>{labels.pooledMetrics}</h2>
+    <p className="alert">{language === "fr" ? "Échantillon provisoire. Aucun modèle n'est gagnant. Le rappel agrégé dépend des passages trouvés et évalués ; il peut différer du rappel réel du corpus. Les passages non évalués ne sont pas connus comme non pertinents ; les scores affichés les considèrent comme non pertinents et indiquent leur nombre." : "Provisional, small sample. No variant is a winner. Pooled recall depends on the passages found and judged; it can differ in either direction from true corpus recall. Unjudged passages are not known to be irrelevant; displayed scores use them as nonrelevant and report their counts."}</p>
+    <p>{language === "fr" ? "Un échantillon de revue courte ajoute un biais de sélection et laisse de nombreux passages non évalués. Ces chiffres ne permettent pas une comparaison fiable des modèles." : "A short-review sample adds selection bias and leaves many passages unjudged. These figures are not sufficient for a reliable model comparison."}</p>
+    <p>{language === "fr" ? "Le rappel et le nDCG excluent les questions sans passage pertinent évalué ou avec une profondeur insuffisante. Unjudged@k est la moyenne par question. Le MRR est limité à la profondeur enregistrée." : "Recall and nDCG exclude questions with no judged relevant passage or insufficient pool depth. Unjudged@k is the average count per question. MRR is limited to the stored depth."}</p>
+    <fieldset><legend>{common.variants}</legend>{methods.map((method) => <label key={method} className="checkbox-line">
       <input type="checkbox" checked={selected.includes(method)} onChange={() => setSelected((items) => items.includes(method) ? items.filter((item) => item !== method) : [...items, method])} /> {method}
     </label>)}</fieldset>
-    <button type="button" disabled={loading || !selected.length} onClick={() => void load()}>{loading ? "Calculating..." : "Calculate metrics"}</button>
+    <button type="button" disabled={loading || !selected.length} onClick={() => void load()}>{loading ? common.calculating : common.calculate}</button>
     {error && <div className="alert alert-error" role="alert">{error}</div>}
     {metrics && <><p>{metrics.notice}</p>{metrics.variants.map((variant) => <section key={variant.variant} className="eval-box">
       <h3>{variant.variant}</h3>

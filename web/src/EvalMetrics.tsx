@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { getEvalMetrics } from "./api/client";
 import type { EvalMetricsResponse, EvalVariant, MetricValues } from "./api/types";
+import { commonLabels, evalLabels, useI18n } from "./i18n";
 
 const variants: EvalVariant[] = [
   "bm25",
@@ -28,6 +29,9 @@ function MetricRow({ label, value }: { label: string; value: MetricValues }) {
 }
 
 export default function EvalMetrics() {
+  const { language } = useI18n();
+  const common = commonLabels[language];
+  const labels = evalLabels[language];
   const [selected, setSelected] = useState<EvalVariant[]>(["bm25"]);
   const [response, setResponse] = useState<EvalMetricsResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -55,11 +59,11 @@ export default function EvalMetrics() {
 
   return (
     <section>
-      <h2>Provisional metrics</h2>
-      <p className="alert">Small sample and unreviewed labels. Variants cover different portions of the corpus: do not choose a winner from these numbers.</p>
-      <p>Metrics use cached query vectors only. Unavailable questions are excluded and listed below. Computation can take several minutes.</p>
+      <h2>{labels.provisional}</h2>
+      <p className="alert">{language === "fr" ? "Petit échantillon et libellés non évalués. Les variantes couvrent différentes parties du corpus : ne choisissez pas un gagnant à partir de ces chiffres." : "Small sample and unreviewed labels. Variants cover different portions of the corpus: do not choose a winner from these numbers."}</p>
+      <p>{language === "fr" ? "Les indicateurs utilisent uniquement les vecteurs de requête en cache. Les questions indisponibles sont exclues et listées ci-dessous. Le calcul peut prendre plusieurs minutes." : "Metrics use cached query vectors only. Unavailable questions are excluded and listed below. Computation can take several minutes."}</p>
       <fieldset className="variant-picker">
-        <legend>Variants</legend>
+        <legend>{common.variants}</legend>
         {variants.map((variant) => (
           <label key={variant}>
             <input type="checkbox" checked={selected.includes(variant)} onChange={() => toggle(variant)} />
@@ -68,10 +72,10 @@ export default function EvalMetrics() {
         ))}
       </fieldset>
       <button className="search-button" type="button" disabled={loading || !selected.length} onClick={() => void loadMetrics()}>
-        {loading ? "Calculating..." : "Calculate metrics"}
+        {loading ? common.calculating : common.calculate}
       </button>
       {error && <div className="alert alert-error" role="alert">{error}</div>}
-      {loading && <p className="state">Calculating metrics across answerable questions...</p>}
+      {loading && <p className="state">{language === "fr" ? "Calcul des indicateurs pour les questions répondables..." : "Calculating metrics across answerable questions..."}</p>}
       {response && (
         <div>
           <p className="metadata">{response.notice}</p>
@@ -93,7 +97,7 @@ export default function EvalMetrics() {
                 <table>
                   <thead><tr><th>Group</th><th>n</th><th>Hit@1</th><th>Recall@5</th><th>Recall@10</th><th>MRR</th></tr></thead>
                   <tbody>
-                    <MetricRow label="Overall" value={variant.overall} />
+                    <MetricRow label={common.overall} value={variant.overall} />
                     {Object.entries(variant.by_type).map(([name, value]) => <MetricRow key={`type-${name}`} label={`Type: ${name}`} value={value} />)}
                     {Object.entries(variant.by_language).map(([name, value]) => <MetricRow key={`language-${name}`} label={`Language: ${name}`} value={value} />)}
                   </tbody>

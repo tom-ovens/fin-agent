@@ -17,8 +17,14 @@ from finagent.filings.info_financiere import quarterly_reporting_period
 from finagent.market.factor_storage import read_factor_prices
 from finagent.market.factors import factor_history_start, load_factors
 from finagent.moves import UNUSUAL_Z_THRESHOLD, brief_focus_tickers, compute_daily_moves
+from finagent.news.coverage import NewsCoverage
 from finagent.news.storage import parse_news_tags
 from finagent.news.tagging import EntityTagger
+from finagent.retrieval.query import (
+    expand_metric_query,
+    normalize_reporting_period,
+    parse_reporting_period,
+)
 from finagent.retrieval.search import bm25_search, parse_as_of, prefilter_chunks
 from finagent.storage import read_prices
 
@@ -52,12 +58,14 @@ class AssistantRequest(BaseModel):
     question: str = Field(min_length=1, max_length=1000)
     as_of: Date = Field(ge=Date(1970, 1, 1), le=Date(2099, 12, 31))
     generate: bool = False
+    language: Literal["en", "fr"] = "en"
 
 
 class BriefRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     date: Date = Field(ge=Date(1970, 1, 1), le=Date(2099, 12, 31))
     generate: Literal[True]
+    language: Literal["en", "fr"] = "en"
 
 
 class Statement(BaseModel):
@@ -143,6 +151,7 @@ class AssistantResponse(BaseModel):
     news_provider_exchanges: list[ProviderExchange] = Field(default_factory=list)
     requested_date: Date | None = None
     effective_date: Date | None = None
+    news_coverage: NewsCoverage | None = None
     brief: BriefReport | None = None
 
 
@@ -235,7 +244,7 @@ def _price_evidence(prices: pd.DataFrame, ticker: str, as_of: Date) -> Evidence 
         id="",
         kind="price",
         ticker=ticker,
-        title="Local prices.parquet (Yahoo Finance)",
+        title="Yahoo Finance daily price",
         text=text,
         published_at=str(current["date"]),
     )
@@ -265,6 +274,7 @@ def _document_evidence(
     per_kind: int = 3,
     kinds: tuple[Literal["news", "filing"], ...] = ("news", "filing"),
     filing_quarter: tuple[int, int] | None = None,
+    reporting_period: str | None = None,
 ) -> list[Evidence]:
     if retrieval.chunks.empty:
         return []
@@ -290,6 +300,11 @@ def _document_evidence(
     results: list[Evidence] = []
     for kind in kinds:
         subset = selected.loc[selected["source_type"].astype(str).eq(kind)]
+        if kind == "filing" and reporting_period is not None:
+            filing_periods = subset["reporting_period"].astype("string")
+            normalized_periods = filing_periods.map(normalize_reporting_period)
+            has_period = filing_periods.notna()
+            subset = subset.loc[~has_period | normalized_periods.eq(reporting_period)]
         matching_sources = pd.DataFrame()
         filing_titles: dict[str, str] = {}
         if kind == "filing" and filing_quarter is not None:
@@ -340,7 +355,8 @@ def _document_evidence(
                 )
             )
         if query:
-            ranked = bm25_search(subset, query, limit=per_kind * 3)
+            expanded_query = expand_metric_query(query)
+            ranked = bm25_search(subset, expanded_query, limit=per_kind * 3)
             ids = [str(item["chunk_id"]) for item in ranked]
         else:
             ids = (
@@ -491,6 +507,7 @@ def question_evidence(
     warnings: list[str] = []
     evidence: list[Evidence] = []
     quarter = quarterly_reporting_period(request.question)
+    reporting_period = parse_reporting_period(request.question)
     prices = _price_rows(retrieval.root)
     price = _price_evidence(prices, ticker, request.as_of) if prices is not None else None
     if price is None:
@@ -502,7 +519,12 @@ def question_evidence(
                 f"Latest stored price is from {price.published_at}, not {request.as_of}."
             )
     documents = _document_evidence(
-        retrieval, ticker, request.as_of, query=request.question, filing_quarter=quarter
+        retrieval,
+        ticker,
+        request.as_of,
+        query=request.question,
+        filing_quarter=quarter,
+        reporting_period=reporting_period,
     )
     for kind in ("news", "filing"):
         if not any(item.kind == kind for item in documents):

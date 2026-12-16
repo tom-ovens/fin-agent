@@ -9,6 +9,7 @@ import type {
   SearchResult,
   TickerSummary,
 } from "./api/types";
+import { commonLabels, useI18n } from "./i18n";
 
 interface FullTextState {
   chunkId: string;
@@ -19,17 +20,25 @@ interface FullTextState {
 
 export default function App() {
   const [page, setPage] = useState<"assistant" | "search" | "evaluation">("assistant");
+  const { language, setLanguage, t } = useI18n();
 
   return (
     <>
       <nav className="main-nav" aria-label="Main navigation">
-        <button type="button" aria-current={page === "assistant" ? "page" : undefined} onClick={() => setPage("assistant")}>Assistant</button>
+        <button type="button" aria-current={page === "assistant" ? "page" : undefined} onClick={() => setPage("assistant")}>{t("assistant")}</button>
         <button type="button" aria-current={page === "search" ? "page" : undefined} onClick={() => setPage("search")}>
-          Search
+          {t("search")}
         </button>
         <button type="button" aria-current={page === "evaluation" ? "page" : undefined} onClick={() => setPage("evaluation")}>
-          Evaluation
+          {t("evaluation")}
         </button>
+        <label className="language-selector">
+          <span>{t("language")}</span>
+          <select value={language} onChange={(event) => setLanguage(event.target.value as "en" | "fr")} aria-label={t("language")}>
+            <option value="en">🇬🇧 English</option>
+            <option value="fr">🇫🇷 Français</option>
+          </select>
+        </label>
       </nav>
       {page === "assistant" && <AssistantPage />}
       {page === "search" && <SearchPage />}
@@ -39,6 +48,8 @@ export default function App() {
 }
 
 function SearchPage() {
+  const { language, t } = useI18n();
+  const common = commonLabels[language];
   const [tickers, setTickers] = useState<TickerSummary[]>([]);
   const [selectedTicker, setSelectedTicker] = useState("");
   const [query, setQuery] = useState("");
@@ -92,7 +103,7 @@ function SearchPage() {
       setResponse(result);
     } catch (error: unknown) {
       setLoadError(
-        error instanceof Error ? error.message : "Search request failed.",
+        error instanceof Error ? error.message : common.searchFailed,
       );
     } finally {
       setLoading(false);
@@ -120,7 +131,7 @@ function SearchPage() {
         detail: null,
         loading: false,
         error:
-          error instanceof Error ? error.message : "Unable to load full text.",
+          error instanceof Error ? error.message : common.unableFullText,
       });
     }
   }
@@ -129,12 +140,12 @@ function SearchPage() {
     <main className="page">
       <header className="header">
         <p className="eyebrow">fin-agent</p>
-        <h1>Document search</h1>
+        <h1>{t("documentSearch")}</h1>
       </header>
 
-      <section className="search-panel" aria-label="Search">
+      <section className="search-panel" aria-label={t("search")}>
         <label>
-          Company
+          {t("company")}
           <select
             value={selectedTicker}
             onChange={(event) => {
@@ -151,24 +162,24 @@ function SearchPage() {
         </label>
 
         <label>
-          Question
+          {t("question")}
           <input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Enter") void runSearch();
             }}
-            placeholder="Example: 2025 revenue"
+            placeholder={language === "fr" ? "Exemple : chiffre d'affaires 2025" : "Example: 2025 revenue"}
           />
         </label>
 
         <label>
-          Document type
+          {t("documentType")}
           <select
             value={documentType}
             onChange={(event) => setDocumentType(event.target.value)}
           >
-            <option value="">All types</option>
+            <option value="">{t("allTypes")}</option>
             {documentTypes.map((type) => (
               <option key={type} value={type}>
                 {type}
@@ -178,7 +189,7 @@ function SearchPage() {
         </label>
 
         <label>
-          Search mode
+          {common.searchMode}
           <select
             value={mode}
             onChange={(event) => setMode(event.target.value as SearchMode)}
@@ -190,7 +201,7 @@ function SearchPage() {
         </label>
 
         <p className="mode-note">
-          Dense and hybrid only cover a pilot subset of the corpus.
+          {common.pilotNote}
         </p>
 
         <button
@@ -199,7 +210,7 @@ function SearchPage() {
           onClick={() => void runSearch()}
           disabled={loading || !selectedTicker || !query.trim()}
         >
-          {loading ? "Searching..." : "Search"}
+          {loading ? t("searching") : t("searchButton")}
         </button>
       </section>
 
@@ -215,10 +226,10 @@ function SearchPage() {
         </div>
       ))}
 
-      {loading && <p className="state">Searching the corpus...</p>}
+      {loading && <p className="state">{common.searchingCorpus}</p>}
 
       {response && !loading && response.results.length === 0 && (
-        <p className="state">No passages matched this query.</p>
+        <p className="state">{common.noPassages}</p>
       )}
 
       {response && (
@@ -249,9 +260,11 @@ function ResultCard({
   fullText,
   onShowFullText,
 }: ResultCardProps) {
+  const { language } = useI18n();
+  const common = commonLabels[language];
   const displayDate = result.published_at
     ? new Date(result.published_at).toLocaleDateString()
-    : "Date unavailable";
+    : common.dateUnavailable;
 
   return (
     <article className="result-card">
@@ -260,12 +273,12 @@ function ResultCard({
           <h3>{result.title ?? result.doc_id}</h3>
           <p className="metadata">
             {result.ticker} · {result.doc_type} · {displayDate} ·{" "}
-            {result.page_number ? `Page ${result.page_number}` : "No page"} ·{" "}
+            {result.page_number ? `${common.page} ${result.page_number}` : common.noPage} ·{" "}
             {result.language}
           </p>
         </div>
         {result.also_in.length > 0 && (
-          <span className="badge">also in {result.also_in.length} filing(s)</span>
+          <span className="badge">{language === "fr" ? `également dans ${result.also_in.length} document(s)` : `also in ${result.also_in.length} filing(s)`}</span>
         )}
       </div>
 
@@ -273,26 +286,26 @@ function ResultCard({
 
       <dl className="scores">
         <div>
-          <dt>Score</dt>
+          <dt>{common.score}</dt>
           <dd>{result.score.toFixed(4)}</dd>
         </div>
         <div>
-          <dt>BM25 rank</dt>
+          <dt>{common.bm25Rank}</dt>
           <dd>{result.bm25_rank ?? "n/a"}</dd>
         </div>
         <div>
-          <dt>Dense rank</dt>
+          <dt>{common.denseRank}</dt>
           <dd>{result.dense_rank ?? "n/a"}</dd>
         </div>
       </dl>
 
       <div className="actions">
         <button type="button" onClick={onShowFullText}>
-          {fullText?.loading ? "Loading..." : "Show full text"}
+          {fullText?.loading ? common.loading : common.showFullText}
         </button>
         {result.source_link && (
           <a href={result.source_link} target="_blank" rel="noreferrer">
-            Open source document
+            {language === "fr" ? "Ouvrir le document source" : "Open source document"}
           </a>
         )}
       </div>
@@ -304,7 +317,7 @@ function ResultCard({
       )}
       {fullText?.detail && (
         <div className="full-text">
-          <h4>Full passage</h4>
+          <h4>{common.fullPassage}</h4>
           <p>{fullText.detail.text}</p>
         </div>
       )}

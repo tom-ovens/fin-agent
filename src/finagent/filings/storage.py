@@ -51,6 +51,9 @@ def upsert_filing_chunks(chunks: list[FilingPageChunk], path: Path) -> int:
     )
     if path.exists():
         existing = pd.read_parquet(path)
+        for column in ("section_title", "table_title", "structured_text"):
+            if column not in existing.columns:
+                existing[column] = None
         missing = set(CHUNK_COLUMNS) - set(existing.columns)
         if missing:
             raise ValueError(

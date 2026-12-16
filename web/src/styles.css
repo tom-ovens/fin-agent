@@ -38,6 +38,23 @@ textarea {
   margin: 20px auto 0;
 }
 
+.language-selector {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #475569;
+  font-weight: 700;
+}
+
+.language-selector select {
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #fff;
+  padding: 7px 30px 7px 10px;
+  color: #172033;
+}
+
 .main-nav button,
 .sub-nav button,
 .eval-actions button:not(.search-button) {

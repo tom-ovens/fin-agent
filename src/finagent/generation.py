@@ -1,5 +1,6 @@
 """Optional, bounded OpenAI answer generation from locally collected evidence."""
 
+import inspect
 import json
 import os
 import time
@@ -41,9 +42,18 @@ SYSTEM_PROMPT = (
 )
 
 
+def response_language_instruction(language: str) -> str:
+    if language == "fr":
+        return (
+            " Write every factual statement and every generated summary in natural "
+            "French. Preserve ticker symbols and numeric values exactly."
+        )
+    return " Write every factual statement and every generated summary in English."
+
+
 class AnswerProvider(Protocol):
     def generate(
-        self, question: str, evidence: list[Evidence]
+        self, question: str, evidence: list[Evidence], language: str = "en"
     ) -> tuple[GeneratedAnswer, str, TokenUsage, ProviderExchange | None]:
         """Return the answer, model, usage and optional provider exchange."""
 
@@ -52,7 +62,7 @@ class OpenAIAnswerProvider:
     """Make at most two bounded requests; retry only an explicit rate limit."""
 
     def generate(
-        self, question: str, evidence: list[Evidence]
+        self, question: str, evidence: list[Evidence], language: str = "en"
     ) -> tuple[GeneratedAnswer, str, TokenUsage, ProviderExchange | None]:
         key = os.environ.get("OPENAI_API_KEY")
         if not key:
@@ -76,7 +86,10 @@ class OpenAIAnswerProvider:
         payload = {
             "model": model,
             "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
+                {
+                    "role": "system",
+                    "content": SYSTEM_PROMPT + response_language_instruction(language),
+                },
                 {
                     "role": "user",
                     "content": json.dumps({"question": question, "evidence": context}),
@@ -175,13 +188,18 @@ def answer_with_evidence(
     *,
     generate: bool,
     provider: AnswerProvider,
+    language: str = "en",
 ) -> AssistantResponse:
     """Return local evidence or a provider answer with validated citation IDs."""
     if not evidence:
         return AssistantResponse(status="insufficient_evidence", warnings=warnings)
     if not generate:
         return AssistantResponse(status="evidence_only", evidence=evidence, warnings=warnings)
-    answer, model, usage, exchange = provider.generate(question, evidence)
+    generate_parameters = inspect.signature(provider.generate).parameters
+    if "language" in generate_parameters:
+        answer, model, usage, exchange = provider.generate(question, evidence, language)
+    else:
+        answer, model, usage, exchange = provider.generate(question, evidence)
     allowed = {item.id for item in evidence}
     if answer.insufficient_evidence:
         if answer.statements:
@@ -215,6 +233,7 @@ def summarize_daily_news(
     report_date: date,
     *,
     provider: AnswerProvider,
+    language: str = "en",
 ) -> None:
     """Summarize report-day news, retrying omitted items once per batch."""
     for start in range(0, len(news), NEWS_BATCH_SIZE):
@@ -238,6 +257,7 @@ def summarize_daily_news(
                 [],
                 generate=True,
                 provider=provider,
+                language=language,
             )
             if result.usage is None or summary.usage is None:
                 raise RuntimeError("Missing token usage for daily brief generation")

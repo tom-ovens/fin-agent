@@ -1,12 +1,16 @@
 import { useEffect, useState } from "react";
 import { createQuickReview, getQuickReview, saveJudgment } from "./api/client";
 import type { JudgmentInput, QuickReviewNext, RelevanceLabel } from "./api/types";
+import { commonLabels, evalLabels, useI18n } from "./i18n";
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : "The request failed.";
 }
 
 export default function QuickReview() {
+  const { language } = useI18n();
+  const common = commonLabels[language];
+  const labels = evalLabels[language];
   const [current, setCurrent] = useState<QuickReviewNext | null>(null);
   const [ready, setReady] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -89,36 +93,36 @@ export default function QuickReview() {
   }
 
   return <section className="eval-detail">
-    <h2>15-minute review</h2>
-    <p className="alert">A fixed sample of up to 60 additional passages across question types, estimated at 15 seconds each. It may take longer, especially when checking sources. The other passages remain unjudged; the full review is still available.</p>
-    <p>These are blind suggestions, not a representative benchmark. Metrics remain provisional and do not establish a model winner.</p>
-    {error && <div className="alert alert-error" role="alert">{error} <button type="button" onClick={() => void showSkipped()}>Retry</button></div>}
-    {loading && <p className="state">Loading...</p>}
-    {ready && !current && !error && !loading && <button type="button" onClick={() => void create()}>Prepare short review</button>}
+    <h2>{labels.quickTitle}</h2>
+    <p className="alert">{labels.quickIntro}{language === "fr" ? " Cela peut prendre plus longtemps lors de la vérification des sources. Les autres passages restent non évalués." : " It may take longer when checking sources. The other passages remain unjudged."}</p>
+    <p>{labels.blind}{language === "fr" ? " Les indicateurs restent provisoires." : " Metrics remain provisional."}</p>
+    {error && <div className="alert alert-error" role="alert">{error} <button type="button" onClick={() => void showSkipped()}>{common.retry}</button></div>}
+    {loading && <p className="state">{common.loading}</p>}
+    {ready && !current && !error && !loading && <button type="button" onClick={() => void create()}>{labels.prepare}</button>}
     {current && <>
       <p>{current.judged} / {current.total} short-review passages judged</p>
       <progress value={current.judged} max={current.total || 1} />
-      <label>Reviewer <input value={reviewer} onChange={(event) => setReviewer(event.target.value)} /></label>
-      {!current.passage && <p>{current.judged === current.total ? "Short review complete." : "All remaining passages were skipped."}</p>}
-      {!current.passage && skipped.length > 0 && <button type="button" disabled={loading} onClick={() => void showSkipped()}>Show skipped passages</button>}
+      <label>{common.reviewer} <input value={reviewer} onChange={(event) => setReviewer(event.target.value)} /></label>
+      {!current.passage && <p>{current.judged === current.total ? labels.complete : (language === "fr" ? "Tous les passages restants ont été ignorés." : "All remaining passages were skipped.")}</p>}
+      {!current.passage && skipped.length > 0 && <button type="button" disabled={loading} onClick={() => void showSkipped()}>{language === "fr" ? "Afficher les passages ignorés" : "Show skipped passages"}</button>}
       {current.question && current.passage && <article className="result-card">
         <h3>{current.question.question}</h3>
         <p className="metadata">{current.question.id} · {current.question.ticker} · {current.question.type} · {current.question.language} · As of {current.question.as_of_date ?? "unrestricted"} (Europe/Paris)</p>
-        <h4>{current.passage.title ?? "Passage"}</h4>
-        <p className="metadata">{current.passage.ticker} · {current.passage.doc_type} · {current.passage.published_at ? new Date(current.passage.published_at).toLocaleDateString() : "Date unavailable"} · {current.passage.page_number ? `Page ${current.passage.page_number}` : current.passage.section ?? "No page"} · {current.passage.language}</p>
-        <p className="source-url">Source: {current.passage.source_url || "Unavailable"}</p>
-        {current.passage.source_link && <a className="source-link" href={current.passage.source_link} target="_blank" rel="noreferrer">Open full source document</a>}
+        <h4>{current.passage.title ?? (language === "fr" ? "Passage" : "Passage")}</h4>
+        <p className="metadata">{current.passage.ticker} · {current.passage.doc_type} · {current.passage.published_at ? new Date(current.passage.published_at).toLocaleDateString(language === "fr" ? "fr-FR" : "en-US") : common.dateUnavailable} · {current.passage.page_number ? `${common.page} ${current.passage.page_number}` : current.passage.section ?? common.noPage} · {current.passage.language}</p>
+        <p className="source-url">{common.source}: {current.passage.source_url || common.unavailable}</p>
+        {current.passage.source_link && <a className="source-link" href={current.passage.source_link} target="_blank" rel="noreferrer">{language === "fr" ? "Ouvrir le document source" : "Open full source document"}</a>}
         {current.passage.also_in.length > 0 && <p className="metadata">Also in: {current.passage.also_in.map((alias) => `${alias.filing_id} (${alias.source_url})`).join(", ")}</p>}
         <div className="full-text scroll-text">{current.passage.text}</div>
         <p>Yes: contains the answer. Partial: part of the answer or needs a neighbouring passage. No: does not answer. Wrong scope: right topic, wrong company, period or document.</p>
-        <label>Notes (saved with a judgment; not saved when skipped) <textarea value={notes} onChange={(event) => setNotes(event.target.value)} /></label>
+        <label>{labels.notesSaved} <textarea value={notes} onChange={(event) => setNotes(event.target.value)} /></label>
         <div className="actions">
           {(["yes", "partial", "no", "wrong_scope"] as RelevanceLabel[]).map((label, index) =>
-            <button type="button" key={label} disabled={loading || !reviewer.trim()} onClick={() => void judge(label)}>{index + 1}. {label === "wrong_scope" ? "Wrong scope" : label.charAt(0).toUpperCase() + label.slice(1)}</button>)}
-          <button type="button" disabled={loading} onClick={() => void skip()}>Skip</button>
+            <button type="button" key={label} disabled={loading || !reviewer.trim()} onClick={() => void judge(label)}>{index + 1}. {label === "wrong_scope" ? labels.wrongScope : label === "yes" ? labels.yes : label === "partial" ? labels.partial : labels.no}</button>)}
+          <button type="button" disabled={loading} onClick={() => void skip()}>{common.skip}</button>
         </div>
       </article>}
-      <button type="button" disabled={!last || loading} onClick={() => void undo()}>Undo last</button>
+      <button type="button" disabled={!last || loading} onClick={() => void undo()}>{common.undo}</button>
     </>}
   </section>;
 }

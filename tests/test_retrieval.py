@@ -11,6 +11,11 @@ from finagent.retrieval.chunker import (
 from finagent.retrieval.embeddings import EmbeddingCache, embed_uncached
 from finagent.retrieval.ingestion import build_deferred_esef_corpus
 from finagent.retrieval.models import ChunkSource, RetrievalChunk
+from finagent.retrieval.query import (
+    expand_metric_query,
+    normalize_reporting_period,
+    parse_reporting_period,
+)
 from finagent.retrieval.search import (
     bm25_search,
     dense_search,
@@ -34,6 +39,16 @@ def test_chunker_boundaries_overlap_and_quality_flags():
     assert all(0 < len(chunk) <= 100 for chunk in chunks)
     assert is_low_text("  x")
     assert is_boilerplate_candidate("Forward-looking statements are uncertain")
+
+
+def test_query_scope_parses_french_and_metric_terms():
+    assert parse_reporting_period("Quel est le chiffre du T1 2026 ?") == "Q1 2026"
+    assert parse_reporting_period("Résultats du premier semestre 2025") == "H1 2025"
+    assert parse_reporting_period("Quel est le bénéfice annuel 2024 ?") == "FY2024"
+    assert normalize_reporting_period("H1 2025") == "H1 2025"
+    expanded = expand_metric_query("Quel est le chiffre d'affaires du T1 2026 ?")
+    assert "chiffre" in expanded
+    assert "affaires" in expanded
 
 
 def test_retrieval_upsert_is_idempotent_and_removes_stale_alias(tmp_path):

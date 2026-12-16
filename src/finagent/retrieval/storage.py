@@ -22,6 +22,9 @@ def upsert_retrieval_chunks(chunks: list[RetrievalChunk], path: Path) -> int:
         return len(pd.read_parquet(path)) if path.exists() else 0
     if path.exists():
         existing = pd.read_parquet(path)
+        for column in ("section_title", "parent_context"):
+            if column not in existing.columns:
+                existing[column] = None
         missing = set(RETRIEVAL_CHUNKS_COLUMNS) - set(existing.columns)
         if missing:
             raise ValueError(

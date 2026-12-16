@@ -1,7 +1,7 @@
 """FastAPI application for the one-screen search demo."""
 
 import threading
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import urljoin
@@ -64,6 +64,7 @@ from finagent.brief_refresh import BriefRefresher
 from finagent.brief_sources import BriefSourceRefresher
 from finagent.generation import OpenAIAnswerProvider, answer_with_evidence, summarize_daily_news
 from finagent.market.yahoo import YahooFinanceProvider
+from finagent.news.coverage import read_news_coverage, record_news_coverage
 
 
 def create_app(*, root: Path | None = None, service: RetrievalService | None = None) -> FastAPI:
@@ -172,6 +173,7 @@ def create_app(*, root: Path | None = None, service: RetrievalService | None = N
                 warnings,
                 generate=options.generate,
                 provider=app.state.answer_provider,
+                language=options.language,
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -212,9 +214,54 @@ def create_app(*, root: Path | None = None, service: RetrievalService | None = N
                 warnings,
                 generate=options.generate,
                 provider=app.state.answer_provider,
+                language=options.language,
             )
             result.requested_date = options.date
             result.effective_date = actual_date
+            if actual_date:
+                coverage_path = (
+                    app.state.retrieval_service.root / "data" / "state" / "news-coverage.sqlite3"
+                )
+                coverage = read_news_coverage(coverage_path, actual_date)
+                report_day_news = any(
+                    item.kind == "news"
+                    and item.published_at is not None
+                    and datetime.fromisoformat(item.published_at)
+                    .astimezone(ZoneInfo("Europe/Paris"))
+                    .date()
+                    == actual_date
+                    for item in evidence
+                )
+                if coverage.status == "none" and report_day_news:
+                    coverage = record_news_coverage(
+                        coverage_path,
+                        actual_date,
+                        "full"
+                        if actual_date < datetime.now(ZoneInfo("Europe/Paris")).date()
+                        else "partial",
+                        ingested_at=datetime.now(UTC),
+                        successful_sources=coverage.successful_sources,
+                        failed_sources=coverage.failed_sources,
+                        detail="Stored matching news exists, but live end-of-day completeness is unconfirmed.",
+                    )
+                result.news_coverage = coverage
+                if coverage.status == "none":
+                    has_stored_news = any(item.kind == "news" for item in evidence)
+                    if has_stored_news:
+                        result.warnings.append(
+                            "Live news ingestion succeeded for no enabled feed, but previously "
+                            "stored matching news is shown; coverage for this report day remains unavailable."
+                        )
+                    else:
+                        result.warnings.append(
+                            "News coverage is unavailable: no enabled news feed was successfully "
+                            "ingested for this report day."
+                        )
+                elif coverage.status == "partial":
+                    result.warnings.append(
+                        "News coverage is partial: the news feeds were ingested during the "
+                        "day or an enabled source was unavailable."
+                    )
             if actual_date and evidence:
                 result.brief = brief_report(retrieval, actual_date, evidence)
                 daily_news_ids = set(result.brief.market_news_ids)
@@ -223,6 +270,7 @@ def create_app(*, root: Path | None = None, service: RetrievalService | None = N
                     [item for item in evidence if item.id in daily_news_ids],
                     actual_date,
                     provider=app.state.answer_provider,
+                    language=options.language,
                 )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc

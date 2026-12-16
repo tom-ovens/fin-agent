@@ -474,6 +474,40 @@ def test_extract_pdf_pages_and_chunk_metadata(tmp_path):
     assert chunks[0].source_url == filing.attachment_url
 
 
+def test_chunk_filing_pages_adds_structured_table_chunks(tmp_path):
+    pdf_path = tmp_path / "table.pdf"
+    with pymupdf.open() as document:
+        page = document.new_page()
+        page.insert_text((72, 60), "FINANCIAL RESULTS")
+        for x in (50, 180, 280):
+            page.draw_line((x, 80), (x, 170))
+        for y in (80, 110, 140, 170):
+            page.draw_line((50, y), (280, y))
+        for x, y, text in (
+            (60, 100, "Metric"),
+            (190, 100, "2025"),
+            (60, 130, "Revenue"),
+            (190, 130, "100"),
+        ):
+            page.insert_text((x, y), text)
+        document.save(pdf_path)
+
+    pages = extract_pdf_pages(pdf_path)
+    filing = _sample_filing(
+        raw_path=pdf_path,
+        content_hash=sha256(pdf_path.read_bytes()).hexdigest(),
+    )
+    chunks = chunk_filing_pages(filing, pages)
+
+    table_chunks = [chunk for chunk in chunks if chunk.structured_text]
+    assert table_chunks
+    assert table_chunks[0].section_title == "FINANCIAL RESULTS"
+    assert "Period:" in table_chunks[0].text
+    assert "Revenue" in table_chunks[0].text
+    assert "100" in table_chunks[0].text
+    assert table_chunks[0].table_title
+
+
 def test_inspect_pdf_page_preserves_text_table_cells_and_page_number(tmp_path):
     pdf_path = tmp_path / "table.pdf"
     with pymupdf.open() as document:

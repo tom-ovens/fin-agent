@@ -159,6 +159,13 @@ or source URL and date when available. No abstention threshold is implemented
 yet; the manual failure review is in
 [`docs/eval_failure_review.md`](docs/eval_failure_review.md).
 
+Filing page chunks now retain section and table context. Detected PDF tables
+are indexed as structured row passages with company, reporting period, page
+and table metadata. English/French questions can also route explicitly by
+quarter, half-year or annual reporting period and expand recognized financial
+metric terms before BM25 ranking. Table detection and metadata heuristics may
+remain incomplete; source pages stay available for verification.
+
 Phase 4-2 adds the 38 deferred filing packages incrementally. Re-run
 `finagent index-chunks`; existing base chunks are reused, 37 ESEF XHTML packages
 are indexed by report/part locator, and the remaining non-ESEF ZIP is listed
@@ -284,10 +291,22 @@ AMF checks only verified issuers and downloads at most five
 new attachments; non-PDF files and PDFs over 20 MiB or 150 pages are deferred.
 New passages are added to lexical search without generating embeddings or
 changing evaluation judgments. Coverage may be partial.
+News ingestion coverage is tracked independently for each Europe/Paris
+calendar day in `data/state/news-coverage.sqlite3`. Live brief refreshes record
+`partial` after at least one enabled feed succeeds and `none` when no enabled
+feed succeeds. Use `finagent news-coverage --date YYYY-MM-DD` to inspect a day,
+and `finagent news-coverage --date YYYY-MM-DD --status full` only after
+confirming that the available approved sources were ingested completely for
+that end-of-day window. `finagent ingest-news --coverage-status partial|full|none`
+and `--coverage-date YYYY-MM-DD` can record the result of a manual ingestion
+run. A full record is not downgraded by later partial refreshes.
 The brief displays company names, separate sorted charts of all available
 losers and winners, cited company coverage and relevant report-day headlines
 and source summaries from the available feeds. News is not ranked by
 importance. News mentioning a company does not establish why its price moved.
+The frontend language selector sends the selected English or French language
+to OpenAI for generated company answers and daily briefs. French mode requests
+natural French output while preserving ticker symbols and numeric values.
 Z-scores compare the day's return with the mean and sample standard deviation
 of the preceding 60 observed returns, excluding the current return. Missing
 history or zero historical volatility makes the score unavailable; the brief

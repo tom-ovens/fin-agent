@@ -18,6 +18,7 @@ from finagent.filings.models import Filing, LicenseAttribution
 from finagent.market.factor_storage import read_factor_prices, upsert_factor_prices
 from finagent.moves import MarketMove, brief_focus_tickers
 from finagent.news.base import NewsFetchResult, NewsItem
+from finagent.news.coverage import record_news_coverage
 from finagent.news.storage import upsert_news
 from finagent.storage import read_prices, upsert_prices
 
@@ -689,7 +690,8 @@ def test_source_refresh_indexes_multi_ticker_news_and_warns_about_filing_failure
         def __exit__(self, *args):
             pass
 
-        def fetch_news(self, query, *, until, all_items):
+        def fetch_news(self, query, *, force, until, all_items):
+            assert force is True
             assert all_items
             calls.append(("news", query.published_after, until, query.symbols))
             return NewsFetchResult(
@@ -768,6 +770,25 @@ def test_source_refresh_indexes_multi_ticker_news_and_warns_about_filing_failure
     assert len(pd.read_parquet(updated.sources_path)) == 3
 
 
+def test_full_news_coverage_skips_live_rss_refresh(tmp_path, monkeypatch):
+    service = RetrievalService(root=tmp_path)
+    target = date(2026, 12, 15)
+    record_news_coverage(
+        tmp_path / "data" / "state" / "news-coverage.sqlite3",
+        target,
+        "full",
+        ingested_at=datetime(2026, 12, 15, 23, 30, tzinfo=UTC),
+        successful_sources=["les_echos_finance_marches"],
+    )
+
+    class UnexpectedRss:
+        def __init__(self, **kwargs):
+            raise AssertionError("Live RSS refresh should be skipped for full coverage")
+
+    monkeypatch.setattr("finagent.brief_sources.RssProvider", UnexpectedRss)
+    BriefSourceRefresher().refresh(service, ["AI.PA", "MC.PA"], target)
+
+
 def test_rss_refresh_requests_every_focused_company(tmp_path, monkeypatch):
     service = RetrievalService(root=tmp_path)
     stocks = list(service.stocks.values())
@@ -784,7 +805,8 @@ def test_rss_refresh_requests_every_focused_company(tmp_path, monkeypatch):
         def __exit__(self, *args):
             pass
 
-        def fetch_news(self, query, *, until, all_items):
+        def fetch_news(self, query, *, force, until, all_items):
+            assert force is True
             assert all_items
             assert query.symbols == tickers
             return NewsFetchResult(items=[])

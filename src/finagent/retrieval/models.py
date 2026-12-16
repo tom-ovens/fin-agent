@@ -37,6 +37,8 @@ class RetrievalChunk(BaseModel):
     text: str
     low_text: bool = False
     is_boilerplate_candidate: bool = False
+    section_title: str | None = None
+    parent_context: str | None = None
 
     @field_validator("published_at")
     @classmethod

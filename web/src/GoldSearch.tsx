@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { search } from "./api/client";
 import type { SearchResult, TickerSummary } from "./api/types";
+import { commonLabels, useI18n } from "./i18n";
 
 interface GoldSearchProps {
   ticker: string;
@@ -21,6 +22,8 @@ export default function GoldSearch({
   excluded = [],
   onChange,
 }: GoldSearchProps) {
+  const { language } = useI18n();
+  const common = commonLabels[language];
   const [company, setCompany] = useState(ticker);
   const [documentType, setDocumentType] = useState(docType ?? "");
   const [query, setQuery] = useState("");
@@ -56,13 +59,13 @@ export default function GoldSearch({
 
   return (
     <section className="eval-box">
-      <h3>Add gold from search</h3>
+      <h3>{language === "fr" ? "Ajouter les passages Gold par recherche" : "Add gold from search"}</h3>
       <p className="metadata">BM25 search uses the question’s date cutoff when provided.</p>
       <div className="eval-fields">
         <label>
-          Company
+          {language === "fr" ? "Entreprise" : "Company"}
           <select value={company} onChange={(event) => setCompany(event.target.value)}>
-            <option value="">Select a company</option>
+            <option value="">{language === "fr" ? "Sélectionner une entreprise" : "Select a company"}</option>
             {tickers.map((item) => (
               <option key={item.ticker} value={item.ticker}>
                 {item.company_name ?? item.ticker} ({item.ticker})
@@ -71,19 +74,19 @@ export default function GoldSearch({
           </select>
         </label>
         <label>
-          Document type
-          <input value={documentType} onChange={(event) => setDocumentType(event.target.value)} placeholder="All types" />
+          {language === "fr" ? "Type de document" : "Document type"}
+          <input value={documentType} onChange={(event) => setDocumentType(event.target.value)} placeholder={language === "fr" ? "Tous les types" : "All types"} />
         </label>
         <label>
-          Search terms
+          {common.searchTerms}
           <input value={query} onChange={(event) => setQuery(event.target.value)} />
         </label>
         <button type="button" className="search-button" disabled={loading || !company || !query.trim()} onClick={() => void findPassages()}>
-          {loading ? "Searching..." : "Find passages"}
+          {loading ? common.searchingCorpus : common.findPassages}
         </button>
       </div>
       {error && <div className="alert alert-error" role="alert">{error}</div>}
-      {results?.length === 0 && <p className="state">No passages found.</p>}
+      {results?.length === 0 && <p className="state">{common.noPassagesFound}</p>}
       {results?.map((result) => (
         <div className="passage-choice" key={result.doc_id}>
           <label>
@@ -92,15 +95,15 @@ export default function GoldSearch({
           </label>
           <p className="metadata">{result.doc_id} · {result.ticker} · {result.doc_type} · {result.language} · {result.page_number ? `Page ${result.page_number}` : result.section ?? "No page"}</p>
           <p>{result.snippet}</p>
-          {result.source_link && <a href={result.source_link} target="_blank" rel="noreferrer">Open full source document</a>}
+          {result.source_link && <a href={result.source_link} target="_blank" rel="noreferrer">{language === "fr" ? "Ouvrir le document source complet" : "Open full source document"}</a>}
         </div>
       ))}
       {selected.length > 0 && (
         <div>
-          <strong>Selected passages</strong>
+          <strong>{language === "fr" ? "Passages sélectionnés" : "Selected passages"}</strong>
           <ul>
             {selected.map((id) => (
-              <li key={id}>{id} <button type="button" onClick={() => toggle(id)}>Remove</button></li>
+              <li key={id}>{id} <button type="button" onClick={() => toggle(id)}>{language === "fr" ? "Retirer" : "Remove"}</button></li>
             ))}
           </ul>
         </div>

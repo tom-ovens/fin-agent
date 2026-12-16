@@ -125,6 +125,7 @@ def chunk_filing_pages(
     chunks: list[FilingPageChunk] = []
     for page in pages:
         text_chunks = _split_page_text(page.text, max_characters) or [""]
+        section_title = _section_title(page.text)
         for chunk_index, text in enumerate(text_chunks):
             chunks.append(
                 FilingPageChunk(
@@ -142,6 +143,37 @@ def chunk_filing_pages(
                     extractor=page.extractor,
                     extractor_version=page.extractor_version,
                     extraction_status=page.extraction_status,
+                    section_title=section_title,
+                )
+            )
+        table_chunks = _extract_table_chunks(
+            filing.raw_path,
+            page.page_number,
+            filing,
+            section_title,
+            max_characters,
+        )
+        next_index = len(text_chunks)
+        for table_index, (table_title, structured_text) in enumerate(table_chunks):
+            chunks.append(
+                FilingPageChunk(
+                    filing_id=filing.filing_id,
+                    ticker=filing.ticker or "unmatched",
+                    doc_type=filing.doc_type,
+                    reporting_period=filing.reporting_period,
+                    published_at=filing.published_at,
+                    page_number=page.page_number,
+                    page_label=page.page_label,
+                    chunk_index=next_index + table_index,
+                    text=structured_text,
+                    source_url=filing.attachment_url,
+                    content_hash=filing.content_hash,
+                    extractor="PyMuPDF",
+                    extractor_version=page.extractor_version,
+                    extraction_status=page.extraction_status,
+                    section_title=section_title,
+                    table_title=table_title,
+                    structured_text=structured_text,
                 )
             )
     return chunks
@@ -157,6 +189,80 @@ def _page_label(text: str) -> str | None:
         if match:
             return re.sub(r"\s+", "", match.group(0))
     return None
+
+
+def _section_title(text: str) -> str | None:
+    for line in text.splitlines():
+        title = re.sub(r"\s+", " ", line).strip(" :-")
+        if not title or len(title) > 120:
+            continue
+        if title.isupper() and any(character.isalpha() for character in title):
+            return title[:120]
+    return None
+
+
+def _extract_table_chunks(
+    raw_path: Path | None,
+    page_number: int,
+    filing: Filing,
+    section_title: str | None,
+    max_characters: int,
+) -> list[tuple[str, str]]:
+    if raw_path is None or not raw_path.is_file():
+        return []
+    try:
+        with pymupdf.open(raw_path) as document:
+            if page_number > len(document):
+                return []
+            found = document[page_number - 1].find_tables()
+    except (OSError, pymupdf.FileDataError):
+        return []
+    if found is None:
+        return []
+
+    table_chunks: list[tuple[str, str]] = []
+    for table_index, table in enumerate(found.tables, start=1):
+        headers = list(table.header.names)
+        header_names = [name or "" for name in headers]
+        rows = table.extract()
+        table_title = f"Table {table_index}"
+        if section_title:
+            table_title = f"{section_title} - Table {table_index}"
+        lines = [
+            f"Company: {filing.issuer_name}",
+            f"Period: {filing.reporting_period or 'Not identified'}",
+            f"Table: {table_title}",
+        ]
+        if header_names:
+            lines.append("Columns: " + " | ".join(header_names))
+        for row in rows:
+            values = [str(value).strip() if value is not None else "" for value in row]
+            if values:
+                lines.append("Row: " + " | ".join(values))
+        structured = "\n".join(lines)
+        pieces = _split_structured_table(structured, max_characters)
+        for part_index, piece in enumerate(pieces):
+            title = table_title if len(pieces) == 1 else f"{table_title} (part {part_index + 1})"
+            table_chunks.append((title, piece))
+    return table_chunks
+
+
+def _split_structured_table(text: str, max_characters: int) -> list[str]:
+    if len(text) <= max_characters:
+        return [text]
+    pieces: list[str] = []
+    current = ""
+    for line in text.splitlines():
+        candidate = f"{current}\n{line}" if current else line
+        if len(candidate) <= max_characters:
+            current = candidate
+            continue
+        if current:
+            pieces.append(current)
+        current = line[:max_characters]
+    if current:
+        pieces.append(current)
+    return pieces or [text[:max_characters]]
 
 
 def _split_page_text(text: str, max_characters: int) -> list[str]:

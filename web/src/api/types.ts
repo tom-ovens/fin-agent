@@ -51,6 +51,14 @@ export interface AssistantResponse {
   news_provider_exchanges: { request_body: string; response_body: string }[];
   requested_date: string | null;
   effective_date: string | null;
+  news_coverage: {
+    date: string;
+    status: "full" | "partial" | "none";
+    ingested_at: string | null;
+    successful_sources: string[];
+    failed_sources: string[];
+    detail: string | null;
+  } | null;
   brief: {
     movers: {
       ticker: string;

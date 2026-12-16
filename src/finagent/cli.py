@@ -5,9 +5,10 @@ import json
 import random
 import sys
 from contextlib import redirect_stdout
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Annotated
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import pymupdf
@@ -41,6 +42,10 @@ from finagent.market.yahoo import YahooFinanceProvider
 from finagent.moves import MarketMove, compute_daily_moves
 from finagent.news.base import MarketauxEntity, NewsItem, NewsQuery
 from finagent.news.candidates import candidate_news, news_window_for_move
+from finagent.news.coverage import (
+    read_news_coverage,
+    record_news_coverage,
+)
 from finagent.news.marketaux import (
     DEFAULT_NEWS_LIMIT,
     MarketauxLimitReached,
@@ -122,6 +127,7 @@ RETRIEVAL_CHUNKS_PATH = Path("data/parquet/retrieval_chunks.parquet")
 CHUNK_SOURCES_PATH = Path("data/parquet/chunk_sources.parquet")
 CHUNK_EMBEDDINGS_PATH = Path("data/parquet/chunk_embeddings.parquet")
 EMBEDDINGS_CACHE_DIR = Path("data/cache/embeddings")
+NEWS_COVERAGE_PATH = Path("data/state/news-coverage.sqlite3")
 
 
 @app.command("inspect-pdf-page")
@@ -585,7 +591,11 @@ def index_chunks() -> None:
                 deferred = filings.loc[filings["extraction_status"].astype(str).eq("deferred")]
                 stale_ids: set[str] = set()
                 for row in deferred.itertuples(index=False):
-                    raw_path = Path(str(row.raw_path))
+                    raw_value = str(getattr(row, "raw_path", "") or "")
+                    raw_path = Path(raw_value) if raw_value not in {"", "nan", "None"} else None
+                    if raw_path is None or not raw_path.is_file():
+                        stale_ids.add(str(row.filing_id))
+                        continue
                     is_esef, _, _ = inspect_esef_package(raw_path)
                     if not is_esef:
                         stale_ids.add(str(row.filing_id))
@@ -660,7 +670,9 @@ def _write_deferred_index_report(
         else:
             deferred_esef = all_esef
         passages = len(deferred_esef)
-        text_length = int(deferred_esef["text"].fillna("").map(len).sum())
+        text_length = sum(
+            len(str(value)) for value in deferred_esef["text"].fillna("").tolist()
+        )
     else:
         text_length = sum(int(item.get("text_length") or 0) for item in indexed)
         passages = sum(int(item.get("passages") or 0) for item in indexed)
@@ -1233,6 +1245,14 @@ def ingest_news(
             help="Maximum per-company Google News feeds to request in one run.",
         ),
     ] = 5,
+    coverage_date: Annotated[
+        date | None,
+        typer.Option("--coverage-date", help="Calendar day covered by this ingestion."),
+    ] = None,
+    coverage_status: Annotated[
+        str,
+        typer.Option("--coverage-status", help="Coverage state: full, partial, or none."),
+    ] = "partial",
 ) -> None:
     """Fetch news metadata and idempotently store it in Parquet."""
     if provider_name not in {"rss", "marketaux", "all"}:
@@ -1246,12 +1266,16 @@ def ingest_news(
     )
     if feeds is not None and not selected_feeds:
         raise typer.BadParameter("--feeds must contain at least one feed name")
+    if coverage_status not in {"full", "partial", "none"}:
+        raise typer.BadParameter("--coverage-status must be one of: full, partial, none")
 
     universe = _load_universe()
     items: list[NewsItem] = []
     stopped_reason: str | None = None
     quota_remaining: int | None = None
     rss_stats: list[FeedIngestionStats] = []
+    successful_sources: list[str] = []
+    failed_sources: list[str] = []
 
     if provider_name in {"rss", "all"}:
         try:
@@ -1269,6 +1293,16 @@ def ingest_news(
                     )
                 )
                 rss_stats = getattr(rss_provider, "last_run_stats", [])
+                successful_sources.extend(
+                    stats.feed_name
+                    for stats in rss_stats
+                    if stats.outcome in {"ok", "empty_feed", "no_new_entries", "not_modified"}
+                )
+                failed_sources.extend(
+                    stats.feed_name
+                    for stats in rss_stats
+                    if stats.outcome not in {"ok", "empty_feed", "no_new_entries", "not_modified"}
+                )
         except ValueError as exc:
             raise typer.BadParameter(str(exc)) from exc
         items.extend(result.items)
@@ -1299,6 +1333,10 @@ def ingest_news(
             items.extend(result.items)
             stopped_reason = result.stopped_reason
             quota_remaining = result.quota_remaining
+            if not result.stopped_reason:
+                successful_sources.append("marketaux")
+            else:
+                failed_sources.append("marketaux")
 
     if items:
         tagger = EntityTagger(universe)
@@ -1306,6 +1344,31 @@ def ingest_news(
 
     row_count = upsert_news(items, NEWS_PATH)
     typer.echo(f"{NEWS_PATH} now contains {row_count} unique news items.")
+    target_coverage_date = coverage_date or datetime.now(ZoneInfo("Europe/Paris")).date()
+    if not successful_sources and coverage_status != "none":
+        typer.echo(
+            "WARNING: No enabled news source completed successfully; recording coverage as none.",
+            err=True,
+        )
+        coverage_status = "none"
+    coverage = record_news_coverage(
+        NEWS_COVERAGE_PATH,
+        target_coverage_date,
+        coverage_status,
+        ingested_at=datetime.now(UTC),
+        successful_sources=successful_sources,
+        failed_sources=failed_sources,
+        allow_downgrade=coverage_status == "none",
+        detail=(
+            "Operator-confirmed complete end-of-day coverage."
+            if coverage_status == "full"
+            else "News ingestion coverage recorded by the ingestion run."
+        ),
+    )
+    typer.echo(
+        f"News coverage for {coverage.date}: {coverage.status} "
+        f"(sources: {', '.join(coverage.successful_sources) or 'none'})."
+    )
     for stats in rss_stats:
         typer.echo(
             f"RSS {stats.feed_name}: outcome={stats.outcome}, HTTP={stats.http_status}, "
@@ -1321,6 +1384,46 @@ def ingest_news(
             f"Remaining Marketaux quota: {quota_remaining}.",
             err=True,
         )
+
+
+@app.command("news-coverage")
+def news_coverage(
+    coverage_date: Annotated[
+        date,
+        typer.Option("--date", help="Europe/Paris calendar day."),
+    ],
+    status: Annotated[
+        str | None,
+        typer.Option("--status", help="Set coverage: full, partial, or none."),
+    ] = None,
+) -> None:
+    """Inspect or explicitly set news-ingestion coverage for one calendar day."""
+    if status is not None:
+        if status not in {"full", "partial", "none"}:
+            raise typer.BadParameter("--status must be one of: full, partial, none")
+        coverage = record_news_coverage(
+            NEWS_COVERAGE_PATH,
+            coverage_date,
+            status,
+            ingested_at=datetime.now(UTC),
+            allow_downgrade=status == "none",
+            detail=(
+                "Operator-confirmed complete end-of-day coverage."
+                if status == "full"
+                else "Coverage state set explicitly."
+            ),
+        )
+    else:
+        coverage = read_news_coverage(NEWS_COVERAGE_PATH, coverage_date)
+    typer.echo(
+        f"{coverage.date}: {coverage.status}; "
+        f"successful sources={coverage.successful_sources or 'none'}; "
+        f"failed sources={coverage.failed_sources or 'none'}"
+    )
+    if coverage.ingested_at:
+        typer.echo(f"Recorded at: {coverage.ingested_at.isoformat()}")
+    if coverage.detail:
+        typer.echo(f"Detail: {coverage.detail}")
 
 
 @app.command("feeds-check")

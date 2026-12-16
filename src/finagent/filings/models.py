@@ -80,6 +80,9 @@ class FilingPageChunk(BaseModel):
     extractor: str
     extractor_version: str
     extraction_status: Literal["ok", "low_text"]
+    section_title: str | None = None
+    table_title: str | None = None
+    structured_text: str | None = None
 
     @field_validator("published_at")
     @classmethod

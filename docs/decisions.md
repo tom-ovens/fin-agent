@@ -628,3 +628,37 @@
   provider, or silently send every question to an AI model.
 - Trade-offs: RSS cannot guarantee past coverage; price refresh adds latency,
   and the chart can remain incomplete when the source has gaps.
+
+## 047 - Daily news-ingestion coverage state
+- Context: a live news refresh and stored article metadata do not prove that
+  every available article for a past Paris calendar day was ingested.
+- Decision: store a per-day `full`, `partial`, or `none` news coverage state in
+  `data/state/news-coverage.sqlite3`, with successful and failed source names,
+  timestamps and a detail field. Live brief refreshes record `partial` when at
+  least one enabled RSS feed succeeds and `none` when none succeeds; explicit
+  `news-coverage --status full` or ingestion with `--coverage-status full`
+  confirms complete end-of-day coverage. A full record is never downgraded by
+  a later partial refresh.
+- Alternatives: infer completeness from article counts or feed freshness, or
+  silently treat every successful HTTP response as complete.
+- Trade-offs: full coverage still depends on operator confirmation and the
+  source window; it is not proof that every publisher published or that every
+  external archive is complete. Partial and unavailable states remain visible
+  in the API and daily brief UI.
+
+## 048 - Structured filing context and period routing
+- Context: plain page-text chunks lose financial table relationships and can
+  mix filings from different reporting periods or metrics. The existing
+  quarter filter handled only a subset of question forms.
+- Decision: add optional section, table, and structured-text fields to filing
+  page chunks and retrieval chunks. During PDF chunking, preserve detected
+  table headers and rows as normalized source passages with company, period,
+  page and table provenance. Prefix filing passages with section and parent
+  context. Add deterministic English/French reporting-period parsing and
+  metric-term query expansion before BM25 ranking.
+- Alternatives: flatten every PDF page, rely on dense embeddings alone, or
+  pass unfiltered document chunks to the model.
+- Trade-offs: table detection can miss layouts or misalign cells, and old
+  stored page chunks are not retroactively rewritten until re-ingestion or
+  reindexing. Period metadata and heuristic metric expansion improve routing
+  but do not replace source review or a future reranker.

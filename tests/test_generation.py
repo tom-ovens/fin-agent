@@ -12,7 +12,18 @@ from finagent.assistant import (
     Statement,
     TokenUsage,
 )
-from finagent.generation import OpenAIAnswerProvider, summarize_daily_news
+from finagent.generation import (
+    OpenAIAnswerProvider,
+    response_language_instruction,
+    summarize_daily_news,
+)
+
+
+def test_response_language_instruction_requests_french():
+    instruction = response_language_instruction("fr")
+
+    assert "natural" in instruction
+    assert "French" in instruction
 
 
 def test_daily_news_retries_only_missing_articles_and_keeps_usage_and_exchanges():

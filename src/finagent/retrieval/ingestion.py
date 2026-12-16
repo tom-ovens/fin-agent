@@ -114,9 +114,30 @@ def build_full_corpus(
             parent_id = f"{row.filing_id}#p{int(row.page_number)}#c{int(row.chunk_index)}"
             for part_index, passage in enumerate(chunk_text(str(row.text))):
                 passage_hash = sha256_text(passage)
-                identity = (
-                    f"{attachment_hash}|p{int(row.page_number)}|part={part_index}|{passage_hash}"
+                section_title = _optional_str(getattr(row, "section_title", None))
+                table_title = _optional_str(getattr(row, "table_title", None))
+                structured_text = _optional_str(getattr(row, "structured_text", None))
+                parent_context = (
+                    "\n".join(
+                        value
+                        for value in (
+                            section_title,
+                            table_title,
+                            _optional_str(row.reporting_period),
+                        )
+                        if value
+                    )
+                    or None
                 )
+                contextual_passage = "\n".join(
+                    value
+                    for value in (
+                        parent_context,
+                        structured_text if structured_text else passage,
+                    )
+                    if value
+                )
+                identity = f"{attachment_hash}|p{int(row.page_number)}|part={part_index}|{sha256_text(contextual_passage)}"
                 chunk_id = f"chunk:{sha256_text(identity)}"
                 existing = chunks.get(chunk_id)
                 if existing:
@@ -140,10 +161,12 @@ def build_full_corpus(
                         source_url=source_url,
                         source_locator=f"{row.filing_id}#p{int(row.page_number)}",
                         attachment_hash=attachment_hash or None,
-                        chunk_content_hash=passage_hash,
-                        text=passage,
+                        chunk_content_hash=sha256_text(contextual_passage),
+                        text=contextual_passage,
                         low_text=is_low_text(passage),
                         is_boilerplate_candidate=is_boilerplate_candidate(passage),
+                        section_title=section_title,
+                        parent_context=parent_context,
                     )
                 source_key = (
                     chunk_id,

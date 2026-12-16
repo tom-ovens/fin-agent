@@ -1,7 +1,7 @@
 """Refresh a bounded set of public documents for a daily brief."""
 
 import logging
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -15,10 +15,9 @@ from finagent.filings.models import Filing
 from finagent.filings.pdf import chunk_filing_pages, extract_pdf_pages
 from finagent.filings.storage import upsert_filing_chunks, upsert_filings
 from finagent.news.base import NewsQuery
+from finagent.news.coverage import read_news_coverage, record_news_coverage
 from finagent.news.rss import RssProvider
 from finagent.news.storage import (
-    normalize_news_title_hash,
-    normalize_news_url,
     read_news,
     upsert_news,
 )
@@ -46,9 +45,34 @@ class BriefSourceRefresher:
             "RSS feeds may not retain historical news; coverage is not exhaustive.",
             "AMF refresh covers verified issuers, supported filing types and at most five new attachments (PDF extraction only).",
         ]
-        news_ids = self._news(
-            retrieval.root, list(retrieval.stocks.values()), tickers, since, target, warnings
-        )
+        coverage_path = retrieval.root / "data" / "state" / "news-coverage.sqlite3"
+        coverage = read_news_coverage(coverage_path, target)
+        if coverage.status == "full":
+            news_ids = self._stored_news_ids(retrieval.root, since, target)
+            successful_sources = coverage.successful_sources
+            failed_sources = coverage.failed_sources
+        else:
+            news_ids, successful_sources, failed_sources = self._news(
+                retrieval.root,
+                list(retrieval.stocks.values()),
+                tickers,
+                since,
+                target,
+                warnings,
+            )
+            today = datetime.now(PARIS).date()
+            coverage_status = "partial"
+            if target < today and successful_sources:
+                coverage_status = "full"
+            record_news_coverage(
+                coverage_path,
+                target,
+                coverage_status if successful_sources else "none",
+                ingested_at=datetime.now(UTC),
+                successful_sources=successful_sources,
+                failed_sources=failed_sources,
+                detail="Live refresh can be incomplete during the day or when a configured feed fails.",
+            )
         filing_ids = self._filings(retrieval.root, stocks, since, target, warnings)
         return self._index_sources(retrieval, news_ids, filing_ids), warnings
 
@@ -92,6 +116,16 @@ class BriefSourceRefresher:
         upsert_chunk_sources(sources, retrieval.sources_path)
         return RetrievalService(root=retrieval.root, embeddings=retrieval.embeddings)
 
+    def _stored_news_ids(self, root: Path, since: date, target: date) -> set[str]:
+        path = root / "data" / "parquet" / "news.parquet"
+        if not path.is_file():
+            return set()
+        stored = read_news(path)
+        if stored.empty:
+            return set()
+        dates = pd.to_datetime(stored["published_at"], utc=True).dt.tz_convert(PARIS).dt.date
+        return set(stored.loc[dates.between(since, target), "uuid"].astype(str))
+
     def _news(
         self,
         root: Path,
@@ -100,7 +134,7 @@ class BriefSourceRefresher:
         since: date,
         target: date,
         warnings: list[str],
-    ) -> set[str]:
+    ) -> tuple[set[str], list[str], list[str]]:
         try:
             with RssProvider(
                 feeds_path=root / "config" / "feeds.yaml",
@@ -110,29 +144,45 @@ class BriefSourceRefresher:
             ) as provider:
                 result = provider.fetch_news(
                     NewsQuery(published_after=since, symbols=tickers, limit=100),
+                    force=True,
                     until=target,
                     all_items=True,
                 )
+                stats = getattr(provider, "last_run_stats", [])
+            successful_sources = [
+                stat.feed_name
+                for stat in stats
+                if stat.outcome in {"ok", "empty_feed", "no_new_entries", "not_modified"}
+            ]
+            failed_sources = [
+                stat.feed_name
+                for stat in stats
+                if stat.outcome not in {"ok", "empty_feed", "no_new_entries", "not_modified"}
+            ]
             warnings.extend(f"RSS feed skipped: {reason}" for reason in result.skipped_feeds)
             if not result.items:
                 warnings.append("RSS refresh returned no news in the requested window.")
-                return set()
+                return (
+                    self._stored_news_ids(root, since, target),
+                    successful_sources,
+                    failed_sources,
+                )
             tagger = EntityTagger(stocks)
             items = [enrich_news_item(item, tagger) for item in result.items]
             path = root / "data" / "parquet" / "news.parquet"
             upsert_news(items, path)
             stored = read_news(path)
-            urls = {normalize_news_url(item.url) for item in items}
-            titles = {normalize_news_title_hash(item.title) for item in items}
             dates = pd.to_datetime(stored["published_at"], utc=True).dt.tz_convert(PARIS).dt.date
-            selected = dates.between(since, target) & (
-                stored["normalized_url"].isin(urls) | stored["title_hash"].isin(titles - {None})
+            selected = dates.between(since, target)
+            return (
+                set(stored.loc[selected, "uuid"].astype(str)),
+                successful_sources,
+                failed_sources,
             )
-            return set(stored.loc[selected, "uuid"].astype(str))
         except (httpx.HTTPError, OSError, RuntimeError, ValueError) as exc:
             logger.warning("RSS refresh failed: %s", exc)
             warnings.append(f"RSS refresh failed: {exc}")
-            return set()
+            return set(), [], []
 
     def _filings(
         self,

@@ -40,7 +40,7 @@ export async function getTickers(): Promise<TickerSummary[]> {
 }
 
 export async function askAssistant(options: {
-  ticker: string; question: string; as_of: string; generate: boolean;
+  ticker: string; question: string; as_of: string; generate: boolean; language?: "en" | "fr";
 }): Promise<AssistantResponse> {
   return readJson<AssistantResponse>(await fetch(`${API_BASE_URL}/assistant/answer`, {
     method: "POST",
@@ -64,11 +64,11 @@ export async function getCompanyPriceHistory(ticker: string, asOf: string): Prom
   return readJson<CompanyPriceHistory>(await fetch(`${API_BASE_URL}/assistant/price-history?${params}`));
 }
 
-export async function getDailyBrief(date: string): Promise<AssistantResponse> {
+export async function getDailyBrief(date: string, language: "en" | "fr" = "en"): Promise<AssistantResponse> {
   return readJson<AssistantResponse>(await fetch(`${API_BASE_URL}/assistant/brief`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ date, generate: true }),
+    body: JSON.stringify({ date, generate: true, language }),
   }));
 }
 
