@@ -1,5 +1,6 @@
 """FastAPI application for the one-screen search demo."""
 
+import re
 import threading
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -64,6 +65,7 @@ from finagent.assistant import (
 )
 from finagent.brief_refresh import BriefRefresher
 from finagent.brief_sources import BriefSourceRefresher
+from finagent.filings.archive import read_filing_year_status, record_filing_year_status
 from finagent.generation import OpenAIAnswerProvider, answer_with_evidence, summarize_daily_news
 from finagent.market.yahoo import YahooFinanceProvider
 from finagent.news.coverage import read_news_coverage, record_news_coverage
@@ -376,6 +378,54 @@ def create_app(*, root: Path | None = None, service: RetrievalService | None = N
     @app.post("/eval/gold-candidates/{question_id}", response_model=GoldCandidates)
     def generate_gold_candidates(question_id: str) -> GoldCandidates:
         try:
+            question = app.state.evaluation_service.get_question(question_id)
+            if question is None:
+                raise KeyError(question_id)
+            target = question.as_of_date or datetime.now(ZoneInfo("Europe/Paris")).date()
+            years = re.findall(r"\b20\d{2}\b", question.question)
+            start_year = int(years[-1]) if years else 2023
+            end_year = int(years[-1]) if years else target.year
+            start_year = max(2023, start_year)
+            end_year = min(end_year, target.year)
+
+            state_path = app.state.retrieval_service.root / "data" / "state" / "filings-archive.sqlite3"
+            retrieval = app.state.retrieval_service
+            for year in range(start_year, end_year + 1):
+                if read_filing_year_status(state_path, question.ticker, year) == "complete":
+                    continue
+                year_start = date(year, 1, 1)
+                year_end = date(year, 12, 31)
+                target_end = min(year_end, target)
+                if target_end < year_start:
+                    continue
+                with app.state.brief_lock:
+                    retrieval, refresh_warnings = app.state.question_refresher.refresh_question_filings(
+                        retrieval,
+                        question.ticker,
+                        year_start,
+                        target_end,
+                        quarter=None,
+                        max_attachments=100,
+                    )
+                    update_retrieval(retrieval)
+                status = (
+                    "partial"
+                    if any(
+                        "Deferred" in warning
+                        or "not extracted" in warning
+                        or "refresh failed" in warning
+                        or "AMF refresh failed" in warning
+                        for warning in refresh_warnings
+                    )
+                    else "complete"
+                )
+                record_filing_year_status(
+                    state_path,
+                    question.ticker,
+                    year,
+                    status=status,
+                    checked_at=datetime.now(UTC),
+                )
             return app.state.evaluation_service.gold_candidates(question_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail="Question not found") from exc

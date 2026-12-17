@@ -84,3 +84,69 @@ def record_filing_archive(
                 pending_count,
             ),
         )
+
+
+def read_filing_year_status(
+    path: Path,
+    ticker: str,
+    year: int,
+) -> str:
+    """Read persisted filing-ingestion status for one company year."""
+    if not path.is_file():
+        return "pending"
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS filing_archive_year_status (
+                ticker TEXT NOT NULL,
+                year INTEGER NOT NULL,
+                status TEXT NOT NULL,
+                checked_at TEXT NOT NULL,
+                PRIMARY KEY (ticker, year)
+            )
+            """
+        )
+        row = connection.execute(
+            """
+            SELECT status
+            FROM filing_archive_year_status
+            WHERE ticker = ? AND year = ?
+            """,
+            (ticker, year),
+        ).fetchone()
+    return str(row[0]) if row else "pending"
+
+
+def record_filing_year_status(
+    path: Path,
+    ticker: str,
+    year: int,
+    *,
+    status: Literal["complete", "partial", "pending"],
+    checked_at: datetime,
+) -> None:
+    """Persist one company's filing-ingestion status for a calendar year."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS filing_archive_year_status (
+                ticker TEXT NOT NULL,
+                year INTEGER NOT NULL,
+                status TEXT NOT NULL,
+                checked_at TEXT NOT NULL,
+                PRIMARY KEY (ticker, year)
+            )
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO filing_archive_year_status (
+                ticker, year, status, checked_at
+            ) VALUES (?, ?, ?, ?)
+            ON CONFLICT(ticker, year) DO UPDATE SET
+                status = excluded.status,
+                checked_at = excluded.checked_at
+            """,
+            (ticker, year, status, checked_at.isoformat()),
+        )

@@ -2,20 +2,31 @@ import { useEffect, useState } from "react";
 import {
   getEvalQuestions,
   getEvalQuestion,
-  saveVerdict,
   generateGoldCandidates,
   saveGoldCandidateReview,
-  search,
 } from "./api/client";
 import type {
   EvalQuestion,
   EvalQuestionDetail,
-  SearchResult,
-  VerdictName,
   GoldCandidate,
   GoldCandidateStatus,
+  GoldCandidatesResponse,
 } from "./api/types";
 import { commonLabels, useI18n } from "./i18n";
+
+function formatDocumentDate(value: string | null, language: "en" | "fr"): string {
+  if (!value) return language === "fr" ? "Date indisponible" : "Date unavailable";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return language === "fr" ? "Date indisponible" : "Date unavailable";
+  }
+  return new Intl.DateTimeFormat(language === "fr" ? "fr-FR" : "en-US", {
+    timeZone: "Europe/Paris",
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  }).format(date);
+}
 
 export default function GoldReview() {
   const { language } = useI18n();
@@ -25,15 +36,11 @@ export default function GoldReview() {
   const [detail, setDetail] = useState<EvalQuestionDetail | null>(null);
   const [reviewer, setReviewer] = useState("");
   const [notes, setNotes] = useState("");
-  const [rejected, setRejected] = useState<string[]>([]);
-  const [accepted, setAccepted] = useState<string[]>([]);
-  const [query, setQuery] = useState("");
-  const [results, setResults] = useState<SearchResult[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [saved, setSaved] = useState(false);
   const [candidates, setCandidates] = useState<GoldCandidate[]>([]);
   const [candidateWarnings, setCandidateWarnings] = useState<string[]>([]);
+  const [corpusInfo, setCorpusInfo] = useState<Omit<GoldCandidatesResponse, "candidates" | "warnings"> | null>(null);
 
   async function refreshQuestions() {
     const response = await getEvalQuestions({});
@@ -57,43 +64,18 @@ export default function GoldReview() {
     let active = true;
     setLoading(true);
     setError(null);
-    setSaved(false);
-    setRejected([]);
-    setAccepted([]);
-    setResults([]);
     setCandidates([]);
     setCandidateWarnings([]);
+    setCorpusInfo(null);
     getEvalQuestion(selected, []).then((response) => {
       if (active) {
         setDetail(response);
-        setQuery(response.question.question);
       }
     }).catch((problem: unknown) => {
       if (active) setError(problem instanceof Error ? problem.message : "Unable to load Gold passages.");
     }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [selected]);
-
-  async function findPassages() {
-    if (!detail || !query.trim()) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const response = await search({
-        query: query.trim(),
-        ticker: detail.question.ticker,
-        docType: detail.question.doc_type ?? undefined,
-        asOf: detail.question.as_of_date ?? undefined,
-        mode: "bm25",
-        k: 10,
-      });
-      setResults(response.results);
-    } catch (problem: unknown) {
-      setError(problem instanceof Error ? problem.message : "Passage search failed.");
-    } finally {
-      setLoading(false);
-    }
-  }
 
   async function generateCandidates() {
     if (!detail) return;
@@ -104,6 +86,14 @@ export default function GoldReview() {
       const response = await generateGoldCandidates(detail.question.id);
       setCandidates(response.candidates);
       setCandidateWarnings(response.warnings);
+      setCorpusInfo({
+        corpus_chunk_count: response.corpus_chunk_count,
+        corpus_filing_count: response.corpus_filing_count,
+        corpus_news_count: response.corpus_news_count,
+        start_year: response.start_year,
+        end_year: response.end_year,
+        expected_period: response.expected_period,
+      });
     } catch (problem: unknown) {
       setError(problem instanceof Error ? problem.message : "Candidate generation failed.");
     } finally {
@@ -130,8 +120,6 @@ export default function GoldReview() {
         item.chunk_id === candidate.chunk_id ? { ...item, status } : item));
       setNotes("");
       await refreshQuestions();
-      const updated = await getEvalQuestion(detail.question.id, []);
-      setDetail(updated);
     } catch (problem: unknown) {
       setError(problem instanceof Error ? problem.message : "Unable to save candidate review.");
     } finally {
@@ -139,33 +127,8 @@ export default function GoldReview() {
     }
   }
 
-  async function save(verdict: VerdictName) {
-    if (!detail || !reviewer.trim()) return;
-    setLoading(true);
-    setError(null);
-    setSaved(false);
-    try {
-      await saveVerdict({
-        question_id: detail.question.id,
-        verdict,
-        notes,
-        accepted_extra_gold_ids: accepted,
-        rejected_gold_ids: rejected,
-        reviewer: reviewer.trim(),
-      });
-      setSaved(true);
-      setNotes("");
-      await refreshQuestions();
-    } catch (problem: unknown) {
-      setError(problem instanceof Error ? problem.message : "Unable to save verdict.");
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  function toggle(items: string[], setItems: (ids: string[]) => void, id: string) {
-    setItems(items.includes(id) ? items.filter((item) => item !== id) : [...items, id]);
-  }
+  const unresolvedCandidates = candidates.filter((candidate) => candidate.status === null);
+  const reviewedCandidates = candidates.filter((candidate) => candidate.status !== null);
 
   const current = questions.find((question) => question.id === selected);
 
@@ -198,36 +161,6 @@ export default function GoldReview() {
           <label>{common.reviewer} <input value={reviewer} onChange={(event) => setReviewer(event.target.value)} /></label>
           <label>{common.notes} <textarea value={notes} onChange={(event) => setNotes(event.target.value)} /></label>
 
-          <h3>{language === "fr" ? "Passages Gold actuels" : "Current Gold passages"}</h3>
-          {detail.gold.map((passage) => (
-            <article className="result-card" key={passage.chunk_id}>
-              <p className="metadata">
-                {passage.doc_id} · {passage.ticker} · {passage.doc_type} ·
-                {passage.page_number ? ` ${common.page} ${passage.page_number}` : ` ${passage.section ?? common.noPage}`}
-              </p>
-              {passage.source_link && (
-                <a className="source-link" href={passage.source_link} target="_blank" rel="noreferrer">
-                  {language === "fr" ? "Ouvrir le document source" : "Open full source document"}
-                </a>
-              )}
-              <div className="full-text scroll-text">{passage.text}</div>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={rejected.includes(passage.doc_id)}
-                  onChange={() => toggle(rejected, setRejected, passage.doc_id)}
-                />
-                {language === "fr" ? " Rejeter ce Gold" : " Reject this Gold"}
-              </label>
-            </article>
-          ))}
-          {detail.missing_gold_ids.length > 0 && (
-            <p className="alert">
-              {language === "fr" ? "Gold introuvable : " : "Missing Gold: "}
-              {detail.missing_gold_ids.join(", ")}
-            </p>
-          )}
-
           <h3>{language === "fr" ? "Passages proposés" : "Proposed passages"}</h3>
           <button type="button" disabled={loading} onClick={() => void generateCandidates()}>
             {language === "fr" ? "Générer avec BM25, dense et hybride" : "Generate with BM25, dense and hybrid"}
@@ -237,10 +170,25 @@ export default function GoldReview() {
               ? "La génération peut utiliser les vecteurs en cache et l'API OpenAI si configurée."
               : "Generation may use cached vectors and the OpenAI API if configured."}
           </p>
+          {corpusInfo && (
+            <p className="metadata">
+              {language === "fr" ? "Corpus partagé" : "Shared corpus"}:
+              {" "}{corpusInfo.corpus_chunk_count} passages,
+              {" "}{corpusInfo.corpus_filing_count} filing chunks,
+              {" "}{corpusInfo.corpus_news_count} news chunks,
+              {" "}{corpusInfo.start_year}–{corpusInfo.end_year}
+              {corpusInfo.expected_period
+                ? ` · ${language === "fr" ? "période attendue" : "expected period"}: ${corpusInfo.expected_period}`
+                : ""}
+            </p>
+          )}
           {candidateWarnings.map((warning) => <p className="alert" key={warning}>{warning}</p>)}
-          {candidates.map((candidate) => (
+          {unresolvedCandidates.map((candidate) => (
             <article className="result-card" key={candidate.chunk_id}>
+              <h4>{candidate.passage.title ?? (language === "fr" ? "Titre du document indisponible" : "Document title unavailable")}</h4>
               <p className="metadata">
+                {language === "fr" ? "Publié" : "Published"}: {formatDocumentDate(candidate.passage.published_at, language)}
+                {" · "}
                 {candidate.passage.doc_id} · {candidate.passage.ticker} · {candidate.passage.doc_type} ·
                 {candidate.passage.page_number ? ` ${common.page} ${candidate.passage.page_number}` : ` ${candidate.passage.section ?? common.noPage}`}
               </p>
@@ -254,12 +202,6 @@ export default function GoldReview() {
                 </a>
               )}
               <div className="full-text scroll-text">{candidate.passage.text}</div>
-              {candidate.status && (
-                <p className="metadata">
-                  {language === "fr" ? "Statut : " : "Status: "}
-                  {candidate.status}
-                </p>
-              )}
               <div className="actions">
                 <button type="button" disabled={loading || !reviewer.trim()} onClick={() => void reviewCandidate(candidate, "accepted")}>
                   {language === "fr" ? "Valider" : "Accept"}
@@ -273,47 +215,38 @@ export default function GoldReview() {
               </div>
             </article>
           ))}
-          {!loading && candidates.length === 0 && (
+          {!loading && unresolvedCandidates.length === 0 && (
             <p className="state">{language === "fr" ? "Aucun passage proposé généré." : "No proposed passages generated."}</p>
           )}
 
-          <details className="eval-box">
-            <summary>{language === "fr" ? "Ajouter un autre passage Gold valide" : "Add another valid Gold passage"}</summary>
-            <label>{common.searchTerms} <input value={query} onChange={(event) => setQuery(event.target.value)} /></label>
-            <button type="button" disabled={loading || !query.trim()} onClick={() => void findPassages()}>
-              {common.findPassages}
-            </button>
-            {results.map((result) => (
-              <div className="passage-choice" key={result.chunk_id}>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={accepted.includes(result.chunk_id)}
-                    onChange={() => toggle(accepted, setAccepted, result.chunk_id)}
-                  />
-                  {" "}{result.chunk_id}
-                </label>
-                <p className="metadata">{result.doc_id} · {result.page_number ? `${common.page} ${result.page_number}` : result.section ?? common.noPage}</p>
-                <p>{result.snippet}</p>
-                {result.source_link && <a href={result.source_link} target="_blank" rel="noreferrer">
-                  {language === "fr" ? "Ouvrir le document source" : "Open full source document"}
-                </a>}
-              </div>
+          {reviewedCandidates.length > 0 && <>
+            <h3>{language === "fr" ? "Passages déjà évalués" : "Reviewed passages"}</h3>
+            {reviewedCandidates.map((candidate) => (
+              <article className="result-card" key={candidate.chunk_id}>
+                <h4>{candidate.passage.title ?? (language === "fr" ? "Titre du document indisponible" : "Document title unavailable")}</h4>
+                <p className="metadata">
+                  {language === "fr" ? "Publié" : "Published"}: {formatDocumentDate(candidate.passage.published_at, language)}
+                  {" · "}
+                  {candidate.passage.doc_id} · {candidate.passage.ticker} · {candidate.passage.doc_type} ·
+                  {candidate.passage.page_number ? ` ${common.page} ${candidate.passage.page_number}` : ` ${candidate.passage.section ?? common.noPage}`}
+                </p>
+                <p className="metadata">
+                  {language === "fr" ? "Décision : " : "Decision: "}
+                  {candidate.status === "accepted"
+                    ? (language === "fr" ? "accepté" : "accepted")
+                    : candidate.status === "rejected"
+                      ? (language === "fr" ? "rejeté" : "rejected")
+                      : (language === "fr" ? "incertain" : "unclear")}
+                </p>
+                {candidate.passage.source_link && (
+                  <a className="source-link" href={candidate.passage.source_link} target="_blank" rel="noreferrer">
+                    {language === "fr" ? "Ouvrir le document source" : "Open full source document"}
+                  </a>
+                )}
+                <div className="full-text scroll-text">{candidate.passage.text}</div>
+              </article>
             ))}
-          </details>
-
-          <div className="actions">
-            <button type="button" disabled={loading || !reviewer.trim() || rejected.length > 0 || accepted.length > 0} onClick={() => void save("gold OK")}>
-              {language === "fr" ? "Gold valide" : "Gold OK"}
-            </button>
-            <button type="button" disabled={loading || !reviewer.trim() || rejected.length === 0} onClick={() => void save("gold wrong")}>
-              {language === "fr" ? "Gold incorrect" : "Gold wrong"}
-            </button>
-            <button type="button" disabled={loading || !reviewer.trim() || accepted.length === 0} onClick={() => void save("other passage also valid")}>
-              {language === "fr" ? "Ajouter un passage équivalent" : "Other passage also valid"}
-            </button>
-          </div>
-          {saved && <p role="status">{language === "fr" ? "Verdict enregistré." : "Verdict saved."}</p>}
+          </>}
         </>}
       </div>
     </section>

@@ -49,6 +49,7 @@ class RetrievalService:
         self.sources_path = root / "data/parquet/chunk_sources.parquet"
         self.embeddings_path = root / "data/parquet/chunk_embeddings.parquet"
         self.filing_metadata_path = root / "data/parquet/filings.parquet"
+        self.news_metadata_path = root / "data/parquet/news.parquet"
 
         self.chunks = (
             chunks
@@ -76,6 +77,15 @@ class RetrievalService:
             if self.filing_metadata_path.is_file()
             else pd.DataFrame()
         )
+        self.news_titles: dict[str, str] = {}
+        if self.news_metadata_path.is_file():
+            news = pd.read_parquet(self.news_metadata_path)
+            if not news.empty and {"uuid", "title"}.issubset(news.columns):
+                self.news_titles = {
+                    str(row.uuid): str(row.title).strip()
+                    for row in news.itertuples(index=False)
+                    if _string(row.title)
+                }
         self.stocks = {stock.ticker: stock for stock in load_universe()}
         self._parent_rows: dict[str, list[object]] | None = None
         self._hash_rows: dict[str, list[object]] | None = None
@@ -457,6 +467,16 @@ class RetrievalService:
         return list(aliases.values())
 
     def _title_for(self, row: object) -> str | None:
+        source_locator = (
+            _string(row["source_locator"])
+            if isinstance(row, dict)
+            else _string(getattr(row, "source_locator", None))
+        )
+        if source_locator.startswith("news:"):
+            news_uuid = source_locator.split(":", 2)[1]
+            news_title = self.news_titles.get(news_uuid)
+            if news_title:
+                return news_title
         if not self.filings.empty:
             filing_id = str(row["source_locator"]).split("#", 1)[0]
             match = self.filings.loc[self.filings["filing_id"].astype(str).eq(filing_id)]

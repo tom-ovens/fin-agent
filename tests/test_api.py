@@ -12,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from finagent.api.app import create_app
-from finagent.api.eval_models import EvaluationResult, VariantResult
+from finagent.api.eval_models import EvaluationResult, QuestionSummary, VariantResult
 from finagent.api.pooled import Pool, PoolCandidate, Rank, _score
 from finagent.api.service import RetrievalService
 from finagent.assistant import GeneratedAnswer, Statement, TokenUsage
@@ -877,7 +877,10 @@ def test_chunk_detail_accepts_representative_chunk_id(tmp_path):
     detail_response = client.get("/chunks/chunk:a")
 
     assert detail_response.status_code == 200
-    assert detail_response.json()["text"] == "LVMH chiffre d'affaires 2025."
+    detail = detail_response.json()
+    assert detail["text"] == "LVMH chiffre d'affaires 2025."
+    assert detail["title"] == "LVMH Q1 results"
+    assert detail["published_at"] == "2026-05-01T22:30:00Z"
 
 
 def test_chunk_detail_includes_all_source_aliases(tmp_path):
@@ -1018,6 +1021,125 @@ def test_gold_candidate_generation_uses_all_variants_and_is_deduplicated(tmp_pat
     data = response.json()
     assert isinstance(data["candidates"], list)
     assert len({item["chunk_id"] for item in data["candidates"]}) == len(data["candidates"])
+    assert len(data["candidates"]) <= 15
+
+
+def test_multiple_accepted_gold_candidates_are_unioned(tmp_path):
+    client, _, _ = _eval_client(tmp_path)
+    for chunk_id in ("chunk:a", "chunk:b"):
+        response = client.post(
+            "/eval/gold-candidates/reviews",
+            json={
+                "question_id": "pilot-01",
+                "chunk_id": chunk_id,
+                "status": "accepted",
+                "notes": "",
+                "reviewer": "reviewer",
+            },
+        )
+        assert response.status_code == 201
+
+    result = client.get("/eval/questions/pilot-01", params={"variants": ""}).json()
+    assert "MC.PA:filing-a#p3" in result["question"]["gold_chunk_ids"]
+    assert "chunk:a" in result["question"]["gold_chunk_ids"]
+    assert "chunk:b" in result["question"]["gold_chunk_ids"]
+
+
+def test_q1_period_filter_rejects_past_and_wrong_quarter_reports(tmp_path):
+    service = _fixture_service(tmp_path)
+    app = create_app(root=tmp_path, service=service)
+    evaluation = app.state.evaluation_service
+    question = QuestionSummary(
+        id="pilot-q1",
+        question="What revenue did the company report in Q1 2026?",
+        ticker="MC.PA",
+        type="numeric_lookup",
+        language="en",
+        answerable=True,
+        original_gold_ids=[],
+        gold_chunk_ids=[],
+        reviewed=False,
+    )
+    row = service.chunks.iloc[0]
+
+    service.filings.loc[0, "title"] = "FY2025 Results"
+    assert not evaluation._filing_matches_period(
+        question,
+        row,
+        pd.Timestamp("2026-02-01T10:00:00Z"),
+    )
+
+    service.filings.loc[0, "title"] = "Q3 2026 Results"
+    assert not evaluation._filing_matches_period(
+        question,
+        row,
+        pd.Timestamp("2026-11-01T10:00:00Z"),
+    )
+
+    service.filings.loc[0, "title"] = "Q1 2026 Results"
+    assert not evaluation._filing_matches_period(
+        question,
+        row,
+        pd.Timestamp("2026-03-30T16:00:00Z"),
+    )
+    assert evaluation._filing_matches_period(
+        question,
+        row,
+        pd.Timestamp("2026-04-22T16:00:00Z"),
+    )
+
+    service.filings.loc[0, "title"] = "FY2026 Results"
+    assert evaluation._filing_matches_period(
+        question,
+        row,
+        pd.Timestamp("2027-02-01T10:00:00Z"),
+    )
+
+
+def test_gold_candidate_generation_uses_one_year_scoped_company_corpus(tmp_path):
+    client, _, _ = _eval_client(tmp_path)
+    response = client.post("/eval/gold-candidates/pilot-01")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["start_year"] == 2023
+    assert data["end_year"] == 2026
+    assert data["corpus_chunk_count"] >= 0
+    assert set(data).issuperset(
+        {"corpus_chunk_count", "corpus_filing_count", "corpus_news_count"}
+    )
+
+
+def test_gold_candidate_generation_includes_reviewed_status(tmp_path):
+    client, _, _ = _eval_client(tmp_path)
+    first = client.post("/eval/gold-candidates/pilot-01")
+    assert first.status_code == 200
+    candidates = first.json()["candidates"]
+    assert candidates
+    target_chunk_id = candidates[0]["chunk_id"]
+    records_path = tmp_path / "data" / "eval" / "gold_candidate_reviews.jsonl"
+    records_path.parent.mkdir(parents=True, exist_ok=True)
+    records_path.write_text(
+        json.dumps({
+            "question_id": "pilot-01",
+            "chunk_id": target_chunk_id,
+            "status": "rejected",
+            "notes": "",
+            "reviewer": "reviewer",
+            "timestamp": "2026-01-01T00:00:00Z",
+        }) + "\n",
+        encoding="utf-8",
+    )
+
+    response = client.post("/eval/gold-candidates/pilot-01")
+
+    assert response.status_code == 200
+    candidate = next(
+        candidate
+        for candidate in response.json()["candidates"]
+        if candidate["chunk_id"] == target_chunk_id
+    )
+    assert candidate["status"] == "rejected"
 
 
 def test_gold_candidate_reviews_are_append_only(tmp_path):

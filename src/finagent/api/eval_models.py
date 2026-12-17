@@ -118,6 +118,12 @@ class GoldCandidate(BaseModel):
 class GoldCandidates(BaseModel):
     candidates: list[GoldCandidate]
     warnings: list[str] = Field(default_factory=list)
+    corpus_chunk_count: int = Field(default=0, ge=0)
+    corpus_filing_count: int = Field(default=0, ge=0)
+    corpus_news_count: int = Field(default=0, ge=0)
+    start_year: int | None = None
+    end_year: int | None = None
+    expected_period: str | None = None
 
 
 class GoldCandidateReviewInput(BaseModel):

@@ -3,11 +3,14 @@
 import hashlib
 import json
 import os
+import re
 import threading
 from collections import defaultdict
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from uuid import uuid4
+
+import pandas as pd
 
 from finagent.api.eval_models import (
     EvaluationResult,
@@ -34,13 +37,16 @@ from finagent.retrieval.embeddings import (
     SMALL_MODEL,
     EmbeddingCache,
     OpenAIEmbeddingProvider,
+    embed_uncached,
 )
+from finagent.retrieval.query import parse_reporting_period
 from finagent.retrieval.search import (
     bm25_search,
     dense_search,
     prefilter_chunks,
     reciprocal_rank_fusion,
 )
+from finagent.retrieval.storage import upsert_chunk_embeddings
 
 _APPEND_LOCK = threading.Lock()
 
@@ -124,7 +130,7 @@ class EvaluationService:
         records = _read_jsonl(pilot)
         records.extend(_read_jsonl(self.directory / "user_questions.jsonl"))
         verdicts: dict[str, Verdict] = {}
-        gold_verdicts: dict[str, Verdict] = {}
+        gold_verdicts: dict[str, list[Verdict]] = defaultdict(list)
         for record in _read_jsonl(self.directory / "review_verdicts.jsonl"):
             verdict = Verdict.model_validate(record)
             verdicts[verdict.question_id] = verdict
@@ -133,7 +139,7 @@ class EvaluationService:
                 or verdict.accepted_extra_gold_ids
                 or verdict.rejected_gold_ids
             ):
-                gold_verdicts[verdict.question_id] = verdict
+                gold_verdicts[verdict.question_id].append(verdict)
         questions = []
         seen: set[str] = set()
         for record in records:
@@ -143,9 +149,19 @@ class EvaluationService:
             seen.add(question_id)
             original = list(dict.fromkeys(record["gold_chunk_ids"]))
             verdict = verdicts.get(question_id)
-            gold_verdict = gold_verdicts.get(question_id)
-            rejected = set(gold_verdict.rejected_gold_ids) if gold_verdict else set()
-            extras = gold_verdict.accepted_extra_gold_ids if gold_verdict else []
+            gold_history = gold_verdicts.get(question_id, [])
+            rejected = {
+                gold_id
+                for gold_verdict in gold_history
+                for gold_id in gold_verdict.rejected_gold_ids
+            }
+            extras = list(
+                dict.fromkeys(
+                    gold_id
+                    for gold_verdict in gold_history
+                    for gold_id in gold_verdict.accepted_extra_gold_ids
+                )
+            )
             gold = [item for item in dict.fromkeys(original + extras) if item not in rejected]
             questions.append(
                 QuestionSummary(
@@ -231,7 +247,331 @@ class EvaluationService:
                     reviewer=data.reviewer,
                 )
             )
+        elif data.status == "rejected":
+            self.save_verdict(
+                VerdictInput(
+                    question_id=data.question_id,
+                    verdict="gold wrong",
+                    notes=data.notes,
+                    accepted_extra_gold_ids=[],
+                    rejected_gold_ids=[data.chunk_id],
+                    reviewer=data.reviewer,
+                )
+            )
         return review
+
+    def _evaluation_year_range(self, question: QuestionSummary) -> tuple[int, int]:
+        period = parse_reporting_period(question.question)
+        if period:
+            period_years = [int(value) for value in re.findall(r"\b20\d{2}\b", period)]
+            if period_years:
+                year = period_years[-1]
+                if question.as_of_date:
+                    year = min(year, question.as_of_date.year)
+                return max(year, 2023), year
+        years = [int(value) for value in re.findall(r"\b20\d{2}\b", question.question)]
+        if years:
+            start = end = years[-1]
+        else:
+            start = 2023
+            end = question.as_of_date.year if question.as_of_date else datetime.now(UTC).year
+        if question.as_of_date:
+            end = min(end, question.as_of_date.year)
+        return max(start, 2023), end
+
+    def _period_end_date(self, period: str) -> date | None:
+        year_match = re.search(r"\b20\d{2}\b", period)
+        if not year_match:
+            return None
+        year = int(year_match.group())
+        upper = period.upper()
+        if "H1" in upper or "FIRST HALF" in upper or "PREMIER SEMESTRE" in upper:
+            return date(year, 6, 30)
+        if "H2" in upper or "SECOND HALF" in upper or "DEUXIEME SEMESTRE" in upper:
+            return date(year, 12, 31)
+        quarter_match = re.search(r"\bQ([1-4])\b", upper)
+        if quarter_match:
+            month = quarter_match.group(1)
+            return date(year, int(month) * 3, (31, 30, 30, 31)[int(month) - 1])
+        return date(year, 12, 31)
+
+    def _filing_matches_period(
+        self,
+        question: QuestionSummary,
+        row: object,
+        published_at: pd.Timestamp,
+    ) -> bool:
+        period = parse_reporting_period(question.question)
+        if not period:
+            return True
+
+        if isinstance(row, dict):
+            row_dict = row
+        elif hasattr(row, "to_dict"):
+            row_dict = row.to_dict()
+        else:
+            row_dict = getattr(row, "__dict__", {})
+        if not row_dict:
+            try:
+                row_dict = row._asdict()
+            except AttributeError:
+                row_dict = {}
+
+        source_locator = str(row_dict.get("source_locator") or "")
+        filing_id = source_locator.split("#", 1)[0]
+        title = ""
+        metadata_period = ""
+        if not self.retrieval.filings.empty:
+            match = self.retrieval.filings.loc[
+                self.retrieval.filings["filing_id"].astype(str).eq(filing_id)
+            ]
+            if not match.empty:
+                title = str(match.iloc[0].get("title") or "")
+                metadata_period = str(match.iloc[0].get("reporting_period") or "")
+        title_text = (
+            title
+            if title and title.lower() not in {"nan", "none", "null"}
+            else metadata_period
+        ).lower()
+
+        period_upper = period.upper()
+        year_match = re.search(r"\b20\d{2}\b", period_upper)
+        year = year_match.group() if year_match else ""
+
+        period_end = self._period_end_date(period)
+        if period_end is not None:
+            try:
+                published_date = pd.Timestamp(published_at).tz_convert("Europe/Paris").date()
+            except (AttributeError, TypeError, ValueError):
+                published_date = None
+            if published_date is not None and published_date < period_end:
+                return False
+
+        if (
+            year
+            and year not in title_text
+            and not re.search(rf"\b(?:fy|fy)?\s*{re.escape(year)}\b", title_text)
+        ):
+            return False
+
+        explicit_labels = {
+            "q1": bool(re.search(r"\b(?:q1|q 1|t1|first quarter|premier trimestre)\b", title_text)),
+            "q2": bool(re.search(r"\b(?:q2|q 2|t2|second quarter|deuxieme trimestre)\b", title_text)),
+            "q3": bool(re.search(r"\b(?:q3|q 3|t3|third quarter|troisieme trimestre)\b", title_text)),
+            "q4": bool(re.search(r"\b(?:q4|q 4|t4|fourth quarter|quatrieme trimestre)\b", title_text)),
+            "h1": bool(re.search(r"\b(?:h1|s1|first half|first-half|half year|premier semestre)\b", title_text)),
+            "h2": bool(re.search(r"\b(?:h2|s2|second half|second-half|deuxieme semestre)\b", title_text)),
+            "fy": bool(re.search(r"\b(?:fy|annual|year|urd|rapport annuel|annee)\b", title_text)),
+        }
+
+        if "Q1" in period_upper:
+            return (explicit_labels["q1"] or explicit_labels["fy"] or not any(explicit_labels.values())) and not any(
+                explicit_labels[name] for name in ("q2", "q3", "q4", "h2")
+            )
+        if "Q2" in period_upper:
+            return (explicit_labels["q2"] or not any(explicit_labels.values())) and not any(
+                explicit_labels[name] for name in ("q1", "q3", "q4", "h1", "h2")
+            )
+        if "Q3" in period_upper:
+            return (explicit_labels["q3"] or not any(explicit_labels.values())) and not any(
+                explicit_labels[name] for name in ("q1", "q2", "q4", "h1", "h2")
+            )
+        if "Q4" in period_upper:
+            return (explicit_labels["q4"] or explicit_labels["fy"] or not any(explicit_labels.values())) and not any(
+                explicit_labels[name] for name in ("q1", "q2", "q3", "h1", "h2")
+            )
+        if "H1" in period_upper:
+            return (explicit_labels["h1"] or explicit_labels["fy"] or not any(explicit_labels.values())) and not any(
+                explicit_labels[name] for name in ("q1", "q2", "q3", "q4", "h2")
+            )
+        if "H2" in period_upper:
+            return (explicit_labels["h2"] or not any(explicit_labels.values())) and not any(
+                explicit_labels[name] for name in ("q1", "q2", "q3", "q4", "h1")
+            )
+        if "FY" in period_upper:
+            return explicit_labels["fy"] and not any(
+                explicit_labels[name] for name in ("q1", "q2", "q3", "q4", "h1", "h2")
+            )
+
+        return True
+
+    def _period_score(self, question: QuestionSummary, text: str) -> int:
+        period = parse_reporting_period(question.question)
+        if not period:
+            return 0
+        normalized = re.sub(r"\s+", " ", text.lower())
+        period_upper = period.upper()
+        year_match = re.search(r"\b20\d{2}\b", period_upper)
+        year = year_match.group() if year_match else ""
+        score = 0
+        if year:
+            if year in normalized:
+                score += 4
+            else:
+                wrong_years = re.findall(r"\b20\d{2}\b", normalized)
+                if wrong_years and all(wrong != year for wrong in wrong_years):
+                    score -= 12
+        quarter_match = re.search(r"\bQ([1-4])\b", period_upper)
+        if quarter_match:
+            quarter = quarter_match.group(1)
+            aliases = (
+                rf"\bq\s*{quarter}\b",
+                rf"\bt\s*{quarter}\b",
+                r"\b(?:first|premier)\s+(?:quarter|trimestre)\b" if quarter == "1" else None,
+                r"\b(?:second|deuxieme)\s+(?:quarter|trimestre)\b" if quarter == "2" else None,
+                r"\b(?:third|troisieme)\s+(?:quarter|trimestre)\b" if quarter == "3" else None,
+                r"\b(?:fourth|quatrieme)\s+(?:quarter|trimestre)\b" if quarter == "4" else None,
+            )
+            if any(alias and re.search(alias, normalized) for alias in aliases):
+                score += 12
+            for wrong in ("q1", "q2", "q3", "q4"):
+                if wrong != f"q{quarter}" and re.search(rf"\b{wrong}\b", normalized):
+                    score -= 20
+        elif "H1" in period_upper:
+            score += 12 if re.search(r"\b(?:h1|s1|first half|premier semestre)\b", normalized) else 0
+        elif "H2" in period_upper:
+            score += 12 if re.search(r"\b(?:h2|s2|second half|deuxieme semestre)\b", normalized) else 0
+        elif "FY" in period_upper:
+            score += 12 if re.search(r"\b(?:fy|annual|year|rapport annuel|urd)\b", normalized) else 0
+        return score
+
+    def _evaluation_corpus(
+        self,
+        question: QuestionSummary,
+    ) -> tuple[pd.DataFrame, int, int, int, int]:
+        if self.retrieval.chunks.empty:
+            return pd.DataFrame(), 2023, datetime.now(UTC).year, 0, 0
+
+        start_year, end_year = self._evaluation_year_range(question)
+        chunks = self.retrieval.chunks.copy()
+        chunks = chunks.loc[
+            chunks["ticker"].astype(str).str.upper().eq(question.ticker.upper())
+        ]
+        published = pd.to_datetime(chunks["published_at"], utc=True, errors="coerce")
+        start = pd.Timestamp(f"{start_year}-01-01", tz="UTC")
+        end = pd.Timestamp(f"{end_year}-12-31 23:59:59.999999", tz="UTC")
+        if question.as_of_date:
+            end = pd.Timestamp(
+                datetime.combine(question.as_of_date, datetime.max.time())
+            ).tz_localize("Europe/Paris").tz_convert("UTC")
+        chunks = chunks.loc[published.notna() & published.between(start, end)]
+
+        period = parse_reporting_period(question.question)
+        if period:
+            keep: list[bool] = []
+            for row, published_at in zip(
+                chunks.itertuples(index=False),
+                published.loc[chunks.index],
+                strict=True,
+            ):
+                source_type = str(getattr(row, "source_type", "")).lower()
+                if source_type == "filing":
+                    keep.append(self._filing_matches_period(question, row, published_at))
+                else:
+                    keep.append(True)
+            chunks = chunks.loc[keep]
+
+        source_types = chunks["source_type"].astype(str).str.lower()
+        filing_count = int(source_types.eq("filing").sum())
+        news_count = int(source_types.eq("news").sum())
+        return (
+            chunks.reset_index(drop=True),
+            start_year,
+            end_year,
+            filing_count,
+            news_count,
+        )
+
+    def _ensure_model_embeddings(
+        self,
+        chunks: pd.DataFrame,
+        model: str,
+        *,
+        allow_paid: bool,
+    ) -> tuple[pd.DataFrame, list[str]]:
+        embeddings = self.retrieval.embeddings
+        model_embeddings = (
+            embeddings.loc[embeddings["model_id"].eq(model)]
+            if not embeddings.empty
+            else embeddings
+        )
+        vector_hashes = (
+            set(model_embeddings["chunk_content_hash"].astype(str))
+            if not model_embeddings.empty
+            else set()
+        )
+        chunk_hashes = set(chunks["chunk_content_hash"].astype(str))
+        missing_hashes = chunk_hashes - vector_hashes
+        if not missing_hashes:
+            return model_embeddings, []
+
+        if not allow_paid:
+            return model_embeddings, [
+                f"No cached {model} vectors cover {len(missing_hashes)} corpus passages."
+            ]
+        if not os.environ.get("OPENAI_API_KEY"):
+            return model_embeddings, [
+                f"{model} corpus vectors are incomplete and OPENAI_API_KEY is missing."
+            ]
+
+        cache_objects = []
+        text_by_hash = {
+            str(row.chunk_content_hash): str(row.text)
+            for row in chunks.itertuples(index=False)
+            if str(row.chunk_content_hash) in missing_hashes
+        }
+        for content_hash, text in text_by_hash.items():
+            cache_objects.append(
+                type(
+                    "CachedChunk",
+                    (),
+                    {
+                        "chunk_content_hash": content_hash,
+                        "text": text,
+                    },
+                )()
+            )
+        cache = EmbeddingCache(self.retrieval.root / "data" / "cache" / "embeddings")
+        try:
+            records = embed_uncached(cache_objects, model, OpenAIEmbeddingProvider(), cache)
+        finally:
+            cache.close()
+        upsert_chunk_embeddings(
+            records,
+            self.retrieval.root / "data" / "parquet" / "chunk_embeddings.parquet",
+        )
+        self.retrieval.embeddings = pd.concat(
+            [
+                self.retrieval.embeddings
+                if not self.retrieval.embeddings.empty
+                else pd.DataFrame(columns=["model_id", "chunk_content_hash", "dimensions", "vector"]),
+                pd.DataFrame(
+                    [
+                        {
+                            "model_id": record.model_id,
+                            "chunk_content_hash": record.chunk_content_hash,
+                            "dimensions": record.dimensions,
+                            "vector": record.vector,
+                        }
+                        for record in records
+                    ]
+                ),
+            ],
+            ignore_index=True,
+        ).drop_duplicates(
+            subset=["model_id", "chunk_content_hash"],
+            keep="last",
+        )
+        model_embeddings = self.retrieval.embeddings.loc[
+            self.retrieval.embeddings["model_id"].eq(model)
+        ]
+        remaining = chunk_hashes - set(model_embeddings["chunk_content_hash"].astype(str))
+        warnings = (
+            [f"No cached {model} vectors cover {len(remaining)} corpus passages."]
+            if remaining
+            else []
+        )
+        return model_embeddings, warnings
 
     def gold_candidates(
         self,
@@ -250,7 +590,14 @@ class EvaluationService:
             "dense_large",
             "hybrid_large",
         ]
-        results = self.run_variants(question, variants, allow_paid=True, depth=depth)
+        corpus, start_year, end_year, filing_count, news_count = self._evaluation_corpus(question)
+        results = self.run_variants(
+            question,
+            variants,
+            allow_paid=True,
+            depth=depth,
+            corpus=corpus,
+        )
         gold_hashes: set[str] = set()
         for gold_id in question.gold_chunk_ids:
             rows = self.retrieval._rows_for_doc_id(gold_id)
@@ -301,16 +648,30 @@ class EvaluationService:
                     passage=candidate["passage"],
                     ranks=candidate["ranks"],
                     scores=candidate["scores"],
-                    status=review.status if review else None,
+                    status=review.status if review is not None else None,
                 )
             )
         candidates.sort(
             key=lambda item: (
-                item.status is not None,
                 min(item.ranks.values(), default=10_000),
+                -sum(
+                    len(item.ranks) * 1000 - rank
+                    for variant, rank in item.ranks.items()
+                ),
+                item.chunk_id,
             )
         )
-        return GoldCandidates(candidates=candidates, warnings=list(dict.fromkeys(warnings)))
+        candidates = candidates[:15]
+        return GoldCandidates(
+            candidates=candidates,
+            warnings=list(dict.fromkeys(warnings)),
+            corpus_chunk_count=len(corpus),
+            corpus_filing_count=filing_count,
+            corpus_news_count=news_count,
+            start_year=start_year,
+            end_year=end_year,
+            expected_period=parse_reporting_period(question.question),
+        )
 
     def list_questions(
         self,
@@ -409,6 +770,7 @@ class EvaluationService:
         *,
         allow_paid: bool,
         depth: int = 10,
+        corpus: pd.DataFrame | None = None,
     ) -> list[VariantResult]:
         if not variants:
             return []
@@ -423,12 +785,16 @@ class EvaluationService:
                 )
                 for variant in variants
             ]
-        chunks = prefilter_chunks(
-            self.retrieval.chunks,
-            ticker=question.ticker,
-            doc_type=question.doc_type,
-            as_of=question.as_of_date,
-            include_untagged=False,
+        chunks = (
+            corpus.copy()
+            if corpus is not None
+            else prefilter_chunks(
+                self.retrieval.chunks,
+                ticker=question.ticker,
+                doc_type=question.doc_type,
+                as_of=question.as_of_date,
+                include_untagged=False,
+            )
         )
         bm25 = bm25_search(chunks, question.question, limit=depth)
         dense_by_model: dict[str, tuple[list[dict[str, object]] | None, int, str | None]] = {}
@@ -471,25 +837,30 @@ class EvaluationService:
                         if not embeddings.empty
                         else embeddings
                     )
-                    hashes = (
-                        set(model_vectors["chunk_content_hash"].astype(str))
-                        if not model_vectors.empty
-                        else set()
+                    model_vectors, coverage_warnings = self._ensure_model_embeddings(
+                        chunks,
+                        model,
+                        allow_paid=allow_paid,
                     )
+                    hashes = set(model_vectors["chunk_content_hash"].astype(str))
                     count_for_model = int(
                         chunks["chunk_content_hash"].astype(str).isin(hashes).sum()
                     )
                     dense = None
                     warning = None
-                    if not count_for_model:
-                        warning = "No cached corpus vectors cover this filtered set."
-                    else:
+                    if count_for_model == len(chunks):
                         vector, warning = self._query_vector(
                             model, question.question, allow_paid=allow_paid
                         )
                         if vector is not None:
                             dense = dense_search(chunks, model_vectors, vector, limit=depth)
-                    dense_by_model[model] = (dense, count_for_model, warning)
+                    else:
+                        warning = "Dense coverage is incomplete for the shared corpus."
+                    dense_by_model[model] = (
+                        dense,
+                        count_for_model,
+                        "\n".join([item for item in coverage_warnings if item] + ([warning] if warning else [])),
+                    )
                 dense, count, warning = dense_by_model[model]
                 if count < len(chunks):
                     warnings.append(
@@ -504,6 +875,15 @@ class EvaluationService:
                     ranked = reciprocal_rank_fusion(bm25, dense, k=60, limit=depth)
                 else:
                     ranked = dense
+            if ranked:
+                ranked = sorted(
+                    enumerate(ranked),
+                    key=lambda pair: (
+                        -self._period_score(question, str(pair[1].get("text") or "")),
+                        pair[0],
+                    ),
+                )
+                ranked = [item for _, item in ranked]
             results = []
             for rank, item in enumerate(ranked, start=1):
                 base = self.retrieval._to_search_result(item)

@@ -186,6 +186,12 @@ export interface GoldCandidate {
 export interface GoldCandidatesResponse {
   candidates: GoldCandidate[];
   warnings: string[];
+  corpus_chunk_count: number;
+  corpus_filing_count: number;
+  corpus_news_count: number;
+  start_year: number | null;
+  end_year: number | null;
+  expected_period: string | null;
 }
 
 export interface GoldCandidateReviewInput {
