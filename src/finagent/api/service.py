@@ -28,6 +28,7 @@ from finagent.retrieval.embeddings import (
 from finagent.retrieval.search import (
     bm25_search,
     dense_search,
+    multi_query_fusion,
     prefilter_chunks,
     reciprocal_rank_fusion,
 )
@@ -78,6 +79,61 @@ class RetrievalService:
         self.stocks = {stock.ticker: stock for stock in load_universe()}
         self._parent_rows: dict[str, list[object]] | None = None
         self._hash_rows: dict[str, list[object]] | None = None
+        self.last_multi_query_diagnostics: list[str] = []
+
+    def multi_query_search(
+        self,
+        *,
+        queries: list[str],
+        ticker: str,
+        as_of: date | None,
+        limit: int,
+    ) -> tuple[list[dict[str, object]], str, list[str]]:
+        """Fuse deterministic query variants with BM25 and cached dense vectors."""
+        selected = prefilter_chunks(
+            self.chunks,
+            ticker=ticker,
+            as_of=as_of,
+        )
+        bm25_rankings = [
+            bm25_search(selected, query, limit=limit) for query in queries if selected is not None
+        ]
+        bm25_fused = multi_query_fusion(bm25_rankings, k=60, limit=limit)
+
+        if not os.environ.get("OPENAI_API_KEY"):
+            diagnostics = ["Dense vectors skipped because OPENAI_API_KEY is missing."]
+            self.last_multi_query_diagnostics = diagnostics
+            return bm25_fused, "bm25", diagnostics
+        ticker_has_vectors = False
+        if not self.embeddings.empty:
+            vector_hashes = set(self.embeddings["chunk_content_hash"].dropna().astype(str))
+            ticker_rows = self.chunks.loc[
+                self.chunks["chunk_content_hash"].astype(str).isin(vector_hashes)
+            ]
+            ticker_has_vectors = ticker in set(ticker_rows["ticker"].dropna().astype(str))
+        if not ticker_has_vectors:
+            diagnostics = [f"No cached vectors cover ticker {ticker}; dense fusion skipped."]
+            self.last_multi_query_diagnostics = diagnostics
+            return bm25_fused, "bm25", diagnostics
+
+        dense_rankings: list[list[dict[str, object]]] = []
+        embeddings = self.embeddings.loc[self.embeddings["model_id"].eq(SMALL_MODEL)]
+        for query in queries:
+            query_vector = self._get_cached_or_new_query_vector(query)
+            if query_vector is None:
+                continue
+            dense_rankings.append(dense_search(selected, embeddings, query_vector, limit=limit))
+        if not dense_rankings:
+            diagnostics = ["Dense query embeddings could not be obtained; BM25 fusion used."]
+            self.last_multi_query_diagnostics = diagnostics
+            return bm25_fused, "bm25", diagnostics
+        bm25_dense_rankings = bm25_rankings + dense_rankings
+        fused = multi_query_fusion(bm25_dense_rankings, k=60, limit=limit)
+        diagnostics = [
+            f"Multi-query hybrid used {len(queries)} query variants.",
+        ]
+        self.last_multi_query_diagnostics = diagnostics
+        return fused, "multi_query_hybrid", diagnostics
 
     def health(self) -> HealthResponse:
         return HealthResponse(

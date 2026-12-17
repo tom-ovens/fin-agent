@@ -29,6 +29,7 @@ function NewsExcerpt({ item }: { item: AssistantEvidence }) {
   return <article className="brief-news">
     <h4>{item.title}</h4>
     <p>{summary === item.title ? (language === "fr" ? "Aucun résumé supplémentaire n'est disponible." : "No additional summary is available.") : summary}</p>
+    {item.metadata_only && <p className="metadata">{language === "fr" ? "Métadonnées RSS uniquement" : "RSS metadata only"}{item.publisher ? ` · ${language === "fr" ? "Publisher" : "Publisher"}: ${item.publisher}` : ""}{item.source_name ? ` · ${item.source_name}` : ""}</p>}
     {item.published_at && <p className="metadata">{language === "fr" ? "Publié" : "Published"}: {new Date(item.published_at).toLocaleString(language === "fr" ? "fr-FR" : "en-GB", { timeZone: "Europe/Paris", dateStyle: "medium", timeStyle: "short" })}{item.date_estimated ? (language === "fr" ? " (estimée)" : " (estimated)") : item.kind === "news" && item.date_estimated === null ? (language === "fr" ? " (fiabilité de date indisponible)" : " (date confidence unavailable)") : ""}</p>}
     {item.source_link && <a className="source-link" href={item.source_link} target="_blank" rel="noreferrer">{language === "fr" ? "Lire la source" : "Read source"}</a>}
     {" "}<a href={`#evidence-${item.id}`}>[{item.id}]</a>
@@ -366,6 +367,12 @@ export default function AssistantPage() {
         </button>
       </div>
     </section>
+    {loading && (
+      <div className="source-fetch-status" role="status" aria-live="polite">
+        <span className="source-fetch-spinner" aria-hidden="true" />
+        <span>{kind === "brief" ? labels.fetchingBrief : labels.fetchingQuestion}</span>
+      </div>
+    )}
     {error && <div className="alert alert-error" role="alert">{error}</div>}
     {result && <section className="results" aria-live="polite">
       <h2>{result.brief ? labels.dailyBrief : result.status === "generated" ? labels.generatedAnswer : result.status === "evidence_only" ? labels.localEvidence : labels.insufficientEvidence}</h2>
@@ -382,6 +389,7 @@ export default function AssistantPage() {
       {result.evidence.filter((item) => !isLocalMarketEvidence(item)).map((item) => <article id={`evidence-${item.id}`} className="result-card" key={item.id}>
         <h4>[{item.id}] {item.title}</h4>
         <p className="metadata">{item.ticker} · {item.kind} · {item.published_at ?? "Date unavailable"}</p>
+        {item.metadata_only && <p className="metadata">{language === "fr" ? "Métadonnées RSS uniquement" : "RSS metadata only"}{item.publisher ? ` · ${item.publisher}` : ""}{item.source_name ? ` · ${item.source_name}` : ""}</p>}
         {item.source_link && <a className="source-link" href={item.source_link} target="_blank" rel="noreferrer">{labels.openSource}</a>}
         {item.date_estimated && <p className="metadata">{language === "fr" ? "La date de publication est estimée." : "Publication date is estimated."}</p>}
         {item.truncated && <p className="metadata">{language === "fr" ? "Extrait raccourci pour limiter les données envoyées ; consultez la source pour le contexte complet." : "Excerpt shortened to limit tokens; consult the source for full context."}</p>}

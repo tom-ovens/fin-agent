@@ -662,3 +662,68 @@
   stored page chunks are not retroactively rewritten until re-ingestion or
   reindexing. Period metadata and heuristic metric expansion improve routing
   but do not replace source review or a future reranker.
+
+## 049 - Incremental company filing archives
+- Context: company questions previously stopped refreshing when any filing
+  evidence existed, which prevented documents from another year or period
+  from being discovered.
+- Decision: every company question refreshes that issuer's supported AMF
+  filings from 2023 through the selected as-of date. Search and extraction
+  remain incremental: metadata already stored is reused, pending attachments
+  are downloaded and indexed, and up to 100 pending attachments may be
+  processed in one question. Known extracted filings are reused rather than
+  downloaded again. Persist per-ticker archive state under
+  `data/state/filings-archive.sqlite3`.
+- Alternatives: refresh only the requested quarter or one-year window, or
+  download the complete archive without caching.
+- Trade-offs: network and extraction latency increase for first questions.
+  Archives larger than one 100-document batch continue incrementally on later
+  questions. Unsupported or oversized PDFs remain deferred, and retrieval
+  still requires source and period verification.
+
+## 050 - Metadata-only news evidence
+- Context: RSS ingestion retains titles and summaries but deliberately does
+  not fetch linked article bodies. Evidence cards and model context must not
+  imply that they contain full-article reporting.
+- Decision: add source name, publisher and `metadata_only` provenance to news
+  evidence. Display these fields in the Assistant, and include them in the
+  OpenAI evidence context. Instruct the model not to claim facts that appear
+  only in a linked article and not in the supplied title or summary.
+- Alternatives: fetch article bodies, omit source details, or silently treat
+  summaries as complete reporting.
+- Trade-offs: RSS evidence remains less complete than full-text news, but
+  provenance and unsupported-claim risk are explicit. Adding article body
+  ingestion still requires source-specific authorization and content terms.
+
+## 051 - Deterministic multi-query hybrid retrieval
+- Context: one literal Assistant query can miss a filing or news passage because
+  the user phrase differs from source terminology, or combines company, period
+  and metric in one sentence.
+- Decision: create up to three deterministic query variants by expanding known
+  French/English financial metric terms and adding ticker, company and reporting
+  period. Run these variants through BM25 and fuse exact-parent passages with
+  reciprocal-rank fusion. When cached or newly available small-model vectors
+  cover the ticker, add dense rankings to the same RRF fusion. Return BM25-only
+  evidence with an explicit fallback warning when OpenAI or ticker vectors are
+  unavailable.
+- Alternatives: send one long query, use an OpenAI query-rewriter for every
+  answer, or add dense retrieval before validating it.
+- Trade-offs: the deterministic variants can add redundant retrieval noise, and
+  dense query embedding calls may incur API usage. RRF deduplicates parent
+  passages and remains auditable, while diagnostics show whether dense vectors
+  were used or skipped.
+
+## 052 - Cached Gold-only retrieval evaluation
+- Context: the pilot question file already contains Gold parent passage IDs,
+  but there was no cached-only command for repeatable baseline measurements.
+- Decision: add `evaluate-gold` to calculate Hit@1, Recall@5, Recall@10, MRR,
+  nDCG@10 and ticker/as-of filter violations against the pilot Gold IDs.
+  Run BM25 and deterministic multi-query BM25 without API calls. Add cached
+  dense/multi-query-hybrid results only when cached small-model vectors exist.
+  Report empty-Gold questions with candidates separately.
+- Alternatives: require paid embeddings for every run, mix unreviewed gold
+  proposals into metrics, or compare variants from different corpora.
+- Trade-offs: the 30 pilot labels are not reviewed and cannot establish a
+  model winner. Missing dense-vector files and corpus changes make baseline
+  results incomplete. The command establishes a reproducible local starting
+  point, not a production quality threshold.

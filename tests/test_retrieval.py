@@ -9,9 +9,11 @@ from finagent.retrieval.chunker import (
     is_low_text,
 )
 from finagent.retrieval.embeddings import EmbeddingCache, embed_uncached
+from finagent.retrieval.evaluation import calculate_gold_metrics
 from finagent.retrieval.ingestion import build_deferred_esef_corpus
 from finagent.retrieval.models import ChunkSource, RetrievalChunk
 from finagent.retrieval.query import (
+    build_multi_queries,
     expand_metric_query,
     normalize_reporting_period,
     parse_reporting_period,
@@ -19,6 +21,7 @@ from finagent.retrieval.query import (
 from finagent.retrieval.search import (
     bm25_search,
     dense_search,
+    multi_query_fusion,
     parse_as_of,
     prefilter_chunks,
     reciprocal_rank_fusion,
@@ -41,11 +44,27 @@ def test_chunker_boundaries_overlap_and_quality_flags():
     assert is_boilerplate_candidate("Forward-looking statements are uncertain")
 
 
+def test_build_multi_queries_adds_company_and_period_variants():
+    queries = build_multi_queries(
+        "Quel est le chiffre d'affaires ?",
+        ticker="MC.PA",
+        company_name="LVMH",
+        reporting_period="FY2025",
+    )
+
+    assert len(queries) == 3
+    assert all("LVMH" in query or "MC.PA" in query for query in queries[1:])
+    assert any("FY2025" in query for query in queries)
+
+
 def test_query_scope_parses_french_and_metric_terms():
     assert parse_reporting_period("Quel est le chiffre du T1 2026 ?") == "Q1 2026"
     assert parse_reporting_period("Résultats du premier semestre 2025") == "H1 2025"
     assert parse_reporting_period("Quel est le bénéfice annuel 2024 ?") == "FY2024"
+    assert parse_reporting_period("Quels sont les résultats 2025 ?") == "FY2025"
     assert normalize_reporting_period("H1 2025") == "H1 2025"
+    assert normalize_reporting_period("2025") == "FY2025"
+    assert normalize_reporting_period(pd.NA) is None
     expanded = expand_metric_query("Quel est le chiffre d'affaires du T1 2026 ?")
     assert "chiffre" in expanded
     assert "affaires" in expanded
@@ -180,6 +199,61 @@ def test_rrf_uses_per_path_ranks():
     assert [row["doc_id"] for row in fused] == ["a", "b"]
     assert fused[0]["bm25_rank"] == 1
     assert fused[0]["dense_rank"] is None
+
+
+def test_multi_query_fusion_deduplicates_and_counts_query_matches():
+    first = [{"doc_id": "a", "chunk_id": "chunk-a", "score": 3.0, "text": "A"}]
+    second = [
+        {"doc_id": "b", "chunk_id": "chunk-b", "score": 2.0, "text": "B"},
+        {"doc_id": "a", "chunk_id": "chunk-a", "score": 1.0, "text": "A"},
+    ]
+    fused = multi_query_fusion([first, second], k=60, limit=10)
+
+    assert fused[0]["doc_id"] == "a"
+    assert fused[0]["query_matches"] == 2
+    assert {row["doc_id"] for row in fused} == {"a", "b"}
+
+
+def test_gold_metrics_include_recall_mrr_ndcg_and_filters():
+    questions = [
+        {
+            "id": "q1",
+            "gold_chunk_ids": ["gold-a", "gold-b"],
+            "ticker": "AI.PA",
+            "as_of_date": "2026-01-01",
+        },
+        {
+            "id": "q2",
+            "gold_chunk_ids": [],
+            "ticker": "AI.PA",
+            "as_of_date": None,
+        },
+    ]
+    variants = {
+        "q1": {
+            "bm25": [
+                {"doc_id": "wrong", "ticker": "AI.PA", "published_at": "2026-01-01"},
+                {"doc_id": "gold-a", "ticker": "AI.PA", "published_at": "2026-01-01"},
+                {"doc_id": "gold-b", "ticker": "AI.PA", "published_at": "2026-01-01"},
+            ],
+        },
+        "q2": {
+            "bm25": [
+                {"doc_id": "wrong", "ticker": "AI.PA", "published_at": "2026-01-01"},
+            ],
+        },
+    }
+
+    report = calculate_gold_metrics(questions, variants)
+    metrics = report["variants"]["bm25"]
+
+    assert metrics["n"] == 1
+    assert metrics["hit1"] == 0.0
+    assert metrics["recall5"] == 1.0
+    assert metrics["recall10"] == 1.0
+    assert metrics["mrr"] == 0.5
+    assert metrics["ndcg10"] > 0.0
+    assert metrics["empty_gold_with_candidates"] == 1
 
 
 def test_search_finds_distinct_parents_beyond_many_passages_of_one_parent():

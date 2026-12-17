@@ -10,6 +10,7 @@ import pandas as pd
 import pymupdf
 
 from finagent.api.service import RetrievalService
+from finagent.filings.archive import read_filing_archive, record_filing_archive
 from finagent.filings.info_financiere import InfoFinanciereProvider, quarterly_reporting_period
 from finagent.filings.models import Filing
 from finagent.filings.pdf import chunk_filing_pages, extract_pdf_pages
@@ -84,11 +85,37 @@ class BriefSourceRefresher:
         target: date,
         *,
         quarter: tuple[int, int] | None,
+        max_attachments: int = 100,
     ) -> tuple[RetrievalService, list[str]]:
-        """Refresh and index bounded official filings for one company question."""
+        """Refresh and index the company filing archive for one question."""
         warnings: list[str] = []
         filing_ids = self._filings(
-            retrieval.root, [retrieval.stocks[ticker]], since, target, warnings, quarter=quarter
+            retrieval.root,
+            [retrieval.stocks[ticker]],
+            since,
+            target,
+            warnings,
+            quarter=quarter,
+            max_attachments=max_attachments,
+        )
+        state_path = retrieval.root / "data" / "state" / "filings-archive.sqlite3"
+        status = (
+            "complete"
+            if not filing_ids
+            and not any(
+                "Deferred" in warning or "not extracted" in warning or "refresh failed" in warning
+                for warning in warnings
+            )
+            else "partial"
+        )
+        _, _, _, previous_pending = read_filing_archive(state_path, ticker)
+        record_filing_archive(
+            state_path,
+            ticker,
+            status=status,
+            earliest_date=since,
+            latest_checked_at=datetime.now(UTC),
+            pending_count=max(previous_pending, len(filing_ids)),
         )
         return self._index_sources(retrieval, set(), filing_ids), warnings
 
@@ -193,6 +220,7 @@ class BriefSourceRefresher:
         warnings: list[str],
         *,
         quarter: tuple[int, int] | None = None,
+        max_attachments: int = MAX_ATTACHMENTS,
     ) -> set[str]:
         verified = [stock for stock in stocks if stock.filings_coverage == "amf_verified"]
         missing = [stock.ticker for stock in stocks if stock.filings_coverage != "amf_verified"]
@@ -241,11 +269,11 @@ class BriefSourceRefresher:
                     warnings.append(
                         "Previously stored filings not extracted: " + ", ".join(unprocessed)
                     )
-                if len(pending) > MAX_ATTACHMENTS:
+                if len(pending) > max_attachments:
                     warnings.append(
-                        f"Deferred {len(pending) - MAX_ATTACHMENTS} additional filings."
+                        f"Deferred {len(pending) - max_attachments} additional filings."
                     )
-                for filing in pending[:MAX_ATTACHMENTS]:
+                for filing in pending[:max_attachments]:
                     try:
                         downloaded = provider.download(filing)
                         if self._store_filing(downloaded, root, warnings):

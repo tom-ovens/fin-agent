@@ -58,7 +58,6 @@ from finagent.assistant import (
     company_price_history,
     latest_price_date,
     question_evidence,
-    question_filing_refresh_window,
 )
 from finagent.brief_refresh import BriefRefresher
 from finagent.brief_sources import BriefSourceRefresher
@@ -150,22 +149,22 @@ def create_app(*, root: Path | None = None, service: RetrievalService | None = N
     def answer_question(options: AssistantRequest, request: Request) -> AssistantResponse:
         try:
             evidence, warnings = question_evidence(app.state.retrieval_service, options)
-            window = question_filing_refresh_window(options, evidence)
-            if window is not None:
-                with app.state.brief_lock:
-                    retrieval = app.state.retrieval_service
-                    evidence, warnings = question_evidence(retrieval, options)
-                    window = question_filing_refresh_window(options, evidence)
-                    if window is not None:
-                        since, target, quarter = window
-                        retrieval, refresh_warnings = (
-                            app.state.question_refresher.refresh_question_filings(
-                                retrieval, options.ticker.upper(), since, target, quarter=quarter
-                            )
-                        )
-                        update_retrieval(retrieval)
-                        evidence, warnings = question_evidence(retrieval, options)
-                        warnings.extend(refresh_warnings)
+            baseline = date(2023, 1, 1)
+            since = max(baseline, date(1970, 1, 1))
+            target = options.as_of
+            with app.state.brief_lock:
+                retrieval = app.state.retrieval_service
+                retrieval, refresh_warnings = app.state.question_refresher.refresh_question_filings(
+                    retrieval,
+                    options.ticker.upper(),
+                    since,
+                    target,
+                    quarter=None,
+                    max_attachments=100,
+                )
+                update_retrieval(retrieval)
+                evidence, warnings = question_evidence(retrieval, options)
+                warnings.extend(refresh_warnings)
             stock = app.state.retrieval_service.stocks[options.ticker.upper()]
             result = answer_with_evidence(
                 f"As of {options.as_of}: For {stock.name} ({stock.ticker}), {options.question}",

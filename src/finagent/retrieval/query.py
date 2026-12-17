@@ -11,7 +11,7 @@ def normalize_text(text: str) -> str:
 
 
 def normalize_reporting_period(value: str | None) -> str | None:
-    if not value:
+    if value is None or not isinstance(value, str) or not value.strip():
         return None
     normalized = normalize_text(value)
     annual = re.search(r"\bfy\s*(20\d{2})\b|\bannual(?:\s+report)?\s*(20\d{2})\b", normalized)
@@ -22,6 +22,8 @@ def normalize_reporting_period(value: str | None) -> str | None:
     if not year_match:
         return None
     year = year_match.group(1)
+    if normalized == year:
+        return f"FY{year}"
     if re.search(r"\b(?:h1|s1|first semester|premier semestre)\b", normalized):
         return f"H1 {year}"
     if re.search(r"\b(?:h2|s2|second semester|deuxieme semestre)\b", normalized):
@@ -74,6 +76,8 @@ def parse_reporting_period(text: str) -> str | None:
             return f"Q{quarter} {year}"
     if re.search(r"\b(?:annual|annuel|annuelle|year|annee|fy)\b", normalized):
         return f"FY{year}"
+    if quarter_match is None:
+        return f"FY{year}"
     return None
 
 
@@ -97,3 +101,46 @@ def expand_metric_query(question: str) -> str:
         if any(normalize_text(term) in normalized for term in metric_terms):
             terms.extend(metric_terms)
     return " ".join(dict.fromkeys([question, *terms]))
+
+
+def build_multi_queries(
+    question: str,
+    *,
+    ticker: str,
+    company_name: str | None = None,
+    reporting_period: str | None = None,
+) -> list[str]:
+    """Build a small deterministic set of BM25/dense query variants."""
+    expanded = expand_metric_query(question)
+    scoped_terms = " ".join(
+        dict.fromkeys(
+            value
+            for value in (
+                company_name,
+                ticker,
+                reporting_period,
+            )
+            if value
+        )
+    )
+    candidates = [
+        expanded,
+        " ".join(value for value in (scoped_terms, expanded) if value),
+    ]
+    period_query = " ".join(
+        value
+        for value in (
+            reporting_period,
+            scoped_terms,
+            expanded,
+        )
+        if value
+    )
+    if reporting_period:
+        candidates.append(period_query)
+    unique: list[str] = []
+    for candidate in candidates:
+        candidate = re.sub(r"\s+", " ", candidate).strip()
+        if candidate and candidate not in unique:
+            unique.append(candidate)
+    return unique[:3]

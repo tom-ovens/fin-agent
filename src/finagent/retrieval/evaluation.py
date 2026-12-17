@@ -14,9 +14,11 @@ from finagent.retrieval.embeddings import (
     EmbeddingCache,
     OpenAIEmbeddingProvider,
 )
+from finagent.retrieval.query import build_multi_queries, parse_reporting_period
 from finagent.retrieval.search import (
     bm25_search,
     dense_search,
+    multi_query_fusion,
     prefilter_chunks,
     reciprocal_rank_fusion,
 )
@@ -79,7 +81,11 @@ def run_pilot_evaluation(root: Path) -> dict[str, object]:
     cache_dir = root / "data/cache/embeddings"
 
     chunks = read_retrieval_chunks(chunks_path)
-    embeddings = read_chunk_embeddings(embeddings_path)
+    embeddings = (
+        read_chunk_embeddings(embeddings_path)
+        if embeddings_path.is_file()
+        else pd.DataFrame()
+    )
     questions = [
         json.loads(line)
         for line in questions_path.read_text(encoding="utf-8").splitlines()
@@ -157,6 +163,17 @@ def run_pilot_evaluation(root: Path) -> dict[str, object]:
             k=60,
             limit=10,
         )
+        queries = build_multi_queries(
+            str(question["question"]),
+            ticker=ticker,
+            reporting_period=parse_reporting_period(str(question["question"])),
+        )
+        multi_bm25_rankings = [bm25_search(selected, query, limit=10) for query in queries]
+        multi_query_bm25 = multi_query_fusion(
+            multi_bm25_rankings,
+            k=60,
+            limit=10,
+        )
 
         variants[question["id"]] = {
             "bm25": bm25,
@@ -164,6 +181,7 @@ def run_pilot_evaluation(root: Path) -> dict[str, object]:
             "dense_large": dense_large,
             "hybrid_small": hybrid_small,
             "hybrid_large": hybrid_large,
+            "multi_query_bm25": multi_query_bm25,
         }
 
     return {
@@ -172,6 +190,175 @@ def run_pilot_evaluation(root: Path) -> dict[str, object]:
         "embeddings": embeddings,
         "gold_presence": gold_presence,
         "variants": variants,
+    }
+
+
+def run_gold_evaluation(
+    root: Path,
+    *,
+    limit: int = 10,
+    include_dense: bool = True,
+) -> dict[str, object]:
+    """Run a cached-only Gold evaluation without creating embeddings or paid calls."""
+    chunks_path = root / "data/parquet/retrieval_chunks.parquet"
+    embeddings_path = root / "data/parquet/chunk_embeddings.parquet"
+    questions_path = root / "data/eval/pilot_questions.jsonl"
+    chunks = read_retrieval_chunks(chunks_path)
+    embeddings = (
+        read_chunk_embeddings(embeddings_path)
+        if embeddings_path.is_file()
+        else pd.DataFrame()
+    )
+    questions = [
+        json.loads(line)
+        for line in questions_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    cache = EmbeddingCache(root / "data/cache/embeddings")
+    variants: dict[str, dict[str, object]] = {}
+    dense_available = include_dense and not embeddings.empty
+    try:
+        for question in questions:
+            ticker = str(question.get("ticker") or "")
+            as_of = (
+                date.fromisoformat(str(question["as_of_date"]))
+                if question.get("as_of_date")
+                else None
+            )
+            selected = prefilter_chunks(
+                chunks,
+                ticker=ticker,
+                as_of=as_of,
+                include_untagged=False,
+            )
+            reporting_period = parse_reporting_period(str(question["question"]))
+            queries = build_multi_queries(
+                str(question["question"]),
+                ticker=ticker,
+                reporting_period=reporting_period,
+            )
+            bm25 = bm25_search(selected, str(question["question"]), limit=limit)
+            multi_bm25_rankings = [bm25_search(selected, query, limit=limit) for query in queries]
+            multi_bm25 = multi_query_fusion(
+                multi_bm25_rankings,
+                k=60,
+                limit=limit,
+            )
+            row_variants: dict[str, object] = {
+                "bm25": bm25,
+                "multi_query_bm25": multi_bm25,
+            }
+            if dense_available:
+                small_embeddings = embeddings.loc[embeddings["model_id"].eq(SMALL_MODEL)]
+                bm25_dense_rankings: list[list[dict[str, object]]] = []
+                dense_rankings: list[list[dict[str, object]]] = []
+                for query in queries:
+                    query_hash = hashlib.sha256(query.strip().encode("utf-8")).hexdigest()
+                    vector = cache.get(SMALL_MODEL, query_hash)
+                    if vector is None:
+                        continue
+                    dense_rankings.append(
+                        dense_search(
+                            selected,
+                            small_embeddings,
+                            vector,
+                            limit=limit,
+                        )
+                    )
+                if dense_rankings:
+                    bm25_dense_rankings = multi_bm25_rankings + dense_rankings
+                    row_variants["multi_query_hybrid"] = multi_query_fusion(
+                        bm25_dense_rankings,
+                        k=60,
+                        limit=limit,
+                    )
+            variants[str(question["id"])] = row_variants
+    finally:
+        cache.close()
+    return calculate_gold_metrics(questions, variants)
+
+
+def _dcg(relevant_ranks: list[int]) -> float:
+    import math
+
+    return sum(1.0 / math.log2(rank + 1) for rank in relevant_ranks)
+
+
+def calculate_gold_metrics(
+    questions: list[dict[str, object]],
+    variants: dict[str, dict[str, object]],
+) -> dict[str, object]:
+    """Calculate Gold-only retrieval metrics for each available variant."""
+    variant_names = sorted(
+        {name for question_variants in variants.values() for name in question_variants}
+    )
+    by_variant: dict[str, object] = {}
+    per_question: dict[str, dict[str, dict[str, object]]] = {}
+    import math
+
+    for variant_name in variant_names:
+        answerable = [question for question in questions if question.get("gold_chunk_ids")]
+        hit1 = recall5 = recall10 = mrr = ndcg10 = 0.0
+        per_question[variant_name] = {}
+        filter_violations = 0
+        empty_gold_with_candidates = 0
+
+        for question in answerable:
+            gold = {str(value) for value in question["gold_chunk_ids"]}
+            ranking = variants[str(question["id"])][variant_name]
+            ids = [str(result["doc_id"]) for result in ranking]
+            ranks = [rank for rank, doc_id in enumerate(ids[:10], start=1) if doc_id in gold]
+            first = ranks[0] if ranks else None
+            question_hit1 = float(bool(ranks and ranks[0] == 1))
+            question_recall5 = len(set(ids[:5]) & gold) / len(gold)
+            question_recall10 = len(set(ids[:10]) & gold) / len(gold)
+            question_mrr = 1.0 / first if first is not None else 0.0
+            ideal_dcg = sum(1.0 / math.log2(rank + 1) for rank in range(1, len(gold) + 1))
+            question_ndcg10 = _dcg(ranks) / ideal_dcg if ideal_dcg else 0.0
+
+            hit1 += question_hit1
+            recall5 += question_recall5
+            recall10 += question_recall10
+            mrr += question_mrr
+            ndcg10 += question_ndcg10
+            per_question[variant_name][str(question["id"])] = {
+                "hit1": question_hit1,
+                "recall5": question_recall5,
+                "recall10": question_recall10,
+                "mrr": question_mrr,
+                "ndcg10": question_ndcg10,
+                "ranked_gold": ranks,
+            }
+
+            ticker = question.get("ticker")
+            cutoff = question.get("as_of_date")
+            for result in ranking:
+                if ticker and result.get("ticker") not in (None, ticker):
+                    filter_violations += 1
+                published = result.get("published_at")
+                if cutoff and published is not None and str(published)[:10] > str(cutoff):
+                    filter_violations += 1
+
+        count = len(answerable)
+        empty_gold = [
+            str(question["id"])
+            for question in questions
+            if not question.get("gold_chunk_ids") and variants[str(question["id"])][variant_name]
+        ]
+        empty_gold_with_candidates = len(empty_gold)
+        by_variant[variant_name] = {
+            "n": count,
+            "hit1": hit1 / count if count else None,
+            "recall5": recall5 / count if count else None,
+            "recall10": recall10 / count if count else None,
+            "mrr": mrr / count if count else None,
+            "ndcg10": ndcg10 / count if count else None,
+            "filter_violations": filter_violations,
+            "empty_gold_with_candidates": empty_gold_with_candidates,
+        }
+    return {
+        "variants": by_variant,
+        "per_question": per_question,
     }
 
 
@@ -185,6 +372,7 @@ def calculate_metrics(
         "dense_large",
         "hybrid_small",
         "hybrid_large",
+        "multi_query_bm25",
     )
     by_variant: dict[str, object] = {}
     for variant_name in variant_names:
@@ -306,6 +494,7 @@ def write_failure_review(root: Path, evaluation: dict[str, object]) -> tuple[Pat
             "dense_large",
             "hybrid_small",
             "hybrid_large",
+            "multi_query_bm25",
         )
         compact_equivalents: list[str] = []
         equivalent_ids: set[str] = set(gold)
@@ -371,6 +560,7 @@ def write_failure_review(root: Path, evaluation: dict[str, object]) -> tuple[Pat
             "dense_large",
             "hybrid_small",
             "hybrid_large",
+            "multi_query_bm25",
         ):
             ranking = variants[str(question["id"])][variant_name]
             top = ranking[0] if ranking else None

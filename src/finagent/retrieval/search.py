@@ -136,6 +136,40 @@ def reciprocal_rank_fusion(
     ]
 
 
+def multi_query_fusion(
+    rankings: list[list[dict[str, object]]],
+    *,
+    k: int = 60,
+    limit: int = 10,
+) -> list[dict[str, object]]:
+    """Fuse several rankings with reciprocal rank fusion and deduplicate parents."""
+    ranks: dict[str, dict[str, int]] = defaultdict(dict)
+    details: dict[str, dict[str, object]] = {}
+    for query_index, results in enumerate(rankings):
+        path = f"query:{query_index}"
+        for rank, result in enumerate(results, start=1):
+            parent_id = str(result["doc_id"])
+            ranks[parent_id][path] = rank
+            details.setdefault(parent_id, result)
+    fused = [
+        (
+            sum(1.0 / (k + rank) for rank in path_ranks.values()),
+            parent_id,
+        )
+        for parent_id, path_ranks in ranks.items()
+    ]
+    fused.sort(key=lambda item: (-item[0], item[1]))
+    return [
+        {
+            **details[parent_id],
+            "score": score,
+            "mode": "multi_query_hybrid",
+            "query_matches": len(ranks[parent_id]),
+        }
+        for score, parent_id in fused[:limit]
+    ]
+
+
 def _aggregate(
     scores: list[tuple[float, int]],
     chunks: pd.DataFrame,

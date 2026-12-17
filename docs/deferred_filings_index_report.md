@@ -12,7 +12,7 @@
 - text-embedding-3-small estimate: $0.000000
 - text-embedding-3-large estimate: $0.000000
 - Deferred extraction elapsed: 0.03s
-- Total index command elapsed: 0.20s
+- Total index command elapsed: 0.19s
 
 No embeddings or paid API calls were made.
 

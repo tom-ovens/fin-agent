@@ -393,6 +393,8 @@ def test_brief_news_includes_all_relevant_daily_and_focused_weekly_items(tmp_pat
     } & set(titles)
     shared = next(item for item in news_evidence if item.title == "LVMH and Air Liquide update")
     assert shared.related_tickers == ["MC.PA", "AI.PA"]
+    assert shared.metadata_only is True
+    assert shared.source_name == "Fixture"
     assert sum(item.title == shared.title for item in news_evidence) == 1
     report = brief_report(service, date(2026, 12, 14), evidence)
     assert all(shared.id in item.related_evidence_ids for item in report.movers[:2])

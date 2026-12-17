@@ -31,6 +31,9 @@ SYSTEM_PROMPT = (
     "Check company, reporting period, geography and units. Distinguish stale price dates "
     "from the requested date. Publication dates are not "
     "reporting periods. Some excerpts are truncated; never infer missing context. "
+    "News evidence is metadata-only: title and RSS description/summary only. "
+    "Do not claim facts from a linked article unless they appear in the supplied "
+    "news title or description. "
     "If the evidence does not answer the request, set "
     "insufficient_evidence to true and return an empty statements array. "
     "Otherwise return JSON with insufficient_evidence false and a statements array. "
@@ -80,6 +83,9 @@ class OpenAIAnswerProvider:
                 "truncated": item.truncated,
                 "date_estimated": item.date_estimated,
                 "related_tickers": item.related_tickers,
+                "source_name": item.source_name,
+                "publisher": item.publisher,
+                "metadata_only": item.metadata_only,
             }
             for item in evidence
         ]

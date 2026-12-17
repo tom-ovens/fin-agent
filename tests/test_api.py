@@ -125,7 +125,16 @@ def _fixture_service(tmp_path):
 
 
 class _NoQuestionRefresh:
-    def refresh_question_filings(self, retrieval, ticker, since, target, *, quarter):
+    def refresh_question_filings(
+        self,
+        retrieval,
+        ticker,
+        since,
+        target,
+        *,
+        quarter,
+        max_attachments=100,
+    ):
         return retrieval, []
 
 
@@ -374,29 +383,30 @@ def test_company_question_fetches_missing_quarterly_filing_and_reuses_it(tmp_pat
     }
     before_period = client.post("/assistant/answer", json={**payload, "as_of": "2025-12-31"}).json()
     assert before_period["status"] == "insufficient_evidence"
-    assert not searches
+    assert searches == [([stock.isin], date(2023, 1, 1), date(2025, 12, 31))]
     early = client.post("/assistant/answer", json=payload).json()
     assert early["status"] == "insufficient_evidence"
     assert not downloads
     result = client.post("/assistant/answer", json={**payload, "as_of": "2026-05-02"}).json()
     assert result["status"] == "evidence_only"
-    assert downloads == ["AMF:q1"]
-    assert len(result["evidence"]) == 1
-    assert result["evidence"][0]["title"] == "Q1 2026 Press Release"
-    assert result["evidence"][0]["company_name"] == "Accor"
-    assert "100 million" in result["evidence"][0]["text"]
-    assert searches[-1] == ([stock.isin], date(2026, 1, 1), date(2026, 5, 2))
+    assert set(downloads) == {"AMF:q1", "AMF:q3"}
+    assert len(result["evidence"]) >= 1
+    q1 = next(item for item in result["evidence"] if item["title"] == "Q1 2026 Press Release")
+    assert q1["company_name"] == "Accor"
+    assert "100 million" in q1["text"]
+    assert searches[-1] == ([stock.isin], date(2023, 1, 1), date(2026, 5, 2))
     repeated = client.post("/assistant/answer", json={**payload, "as_of": "2026-05-02"}).json()
     assert repeated["evidence"] == result["evidence"]
-    assert len(searches) == 2
-    assert downloads == ["AMF:q1"]
+    assert len(searches) == 4
+    assert set(downloads) == {"AMF:q1", "AMF:q3"}
     assert app.state.evaluation_service.retrieval is app.state.retrieval_service
     assert app.state.pool_service.retrieval is app.state.retrieval_service
 
     class AnswerProvider:
         def generate(self, question, evidence):
             assert "Accor (AC.PA)" in question
-            assert evidence[0].title == "Q1 2026 Press Release"
+            q1 = next(item for item in evidence if item.title == "Q1 2026 Press Release")
+            assert q1.title == "Q1 2026 Press Release"
             return (
                 GeneratedAnswer(
                     insufficient_evidence=False,
@@ -413,19 +423,17 @@ def test_company_question_fetches_missing_quarterly_filing_and_reuses_it(tmp_pat
     ).json()
     assert answer["status"] == "generated"
     assert answer["statements"][0]["source_ids"] == [answer["evidence"][0]["id"]]
-    assert len(searches) == 2
+    assert len(searches) == 5
 
 
 @pytest.mark.parametrize(
-    ("question", "expected_since"),
+    ("question",),
     [
-        ("What were Q1 2026 results?", date(2026, 1, 1)),
-        ("What were the results?", date(2025, 5, 2)),
+        ("What were Q1 2026 results?",),
+        ("What were the results?",),
     ],
 )
-def test_company_question_reports_official_filing_refresh_failure(
-    tmp_path, monkeypatch, question, expected_since
-):
+def test_company_question_reports_official_filing_refresh_failure(tmp_path, monkeypatch, question):
     searches = []
 
     class FailedFilings:
@@ -460,7 +468,7 @@ def test_company_question_reports_official_filing_refresh_failure(
     assert result["status"] == "insufficient_evidence"
     assert any("fixture AMF unavailable" in warning for warning in result["warnings"])
     assert result["provider_exchange"] is None
-    assert searches == [(expected_since, date(2026, 5, 2))]
+    assert searches == [(date(2023, 1, 1), date(2026, 5, 2))]
 
 
 def test_daily_brief_uses_only_target_date_and_surfaces_missing_data(tmp_path):

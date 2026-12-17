@@ -68,6 +68,7 @@ from finagent.retrieval.embeddings import (
 )
 from finagent.retrieval.evaluation import (
     calculate_metrics,
+    run_gold_evaluation,
     run_pilot_evaluation,
     write_failure_review,
 )
@@ -670,9 +671,7 @@ def _write_deferred_index_report(
         else:
             deferred_esef = all_esef
         passages = len(deferred_esef)
-        text_length = sum(
-            len(str(value)) for value in deferred_esef["text"].fillna("").tolist()
-        )
+        text_length = sum(len(str(value)) for value in deferred_esef["text"].fillna("").tolist())
     else:
         text_length = sum(int(item.get("text_length") or 0) for item in indexed)
         passages = sum(int(item.get("passages") or 0) for item in indexed)
@@ -939,6 +938,47 @@ def _select_embedding_chunks(chunks, model: str):
     return pd.concat([gold, random_sample], ignore_index=True).drop_duplicates(
         subset=["chunk_content_hash"]
     )
+
+
+@app.command("evaluate-gold")
+def evaluate_gold(
+    limit: Annotated[
+        int,
+        typer.Option("--limit", min=1, max=50, help="Results per query variant."),
+    ] = 10,
+    include_dense: Annotated[
+        bool,
+        typer.Option("--include-dense", help="Use only cached dense vectors."),
+    ] = True,
+) -> None:
+    """Run a cached-only Gold-only retrieval evaluation."""
+    try:
+        report = run_gold_evaluation(
+            Path.cwd(),
+            limit=limit,
+            include_dense=include_dense,
+        )
+    except (FileNotFoundError, OSError, RuntimeError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+    typer.echo("Gold-only retrieval evaluation")
+    typer.echo("| Variant | n | Hit@1 | Recall@5 | Recall@10 | MRR | nDCG@10 | Filter violations |")
+    typer.echo("|---|---:|---:|---:|---:|---:|---:|---:|")
+    for variant_name, values in sorted(report["variants"].items()):
+        hit1 = "n/a" if values["hit1"] is None else f"{float(values['hit1']):.3f}"
+        recall5 = "n/a" if values["recall5"] is None else f"{float(values['recall5']):.3f}"
+        recall10 = "n/a" if values["recall10"] is None else f"{float(values['recall10']):.3f}"
+        mrr = "n/a" if values["mrr"] is None else f"{float(values['mrr']):.3f}"
+        ndcg10 = "n/a" if values["ndcg10"] is None else f"{float(values['ndcg10']):.3f}"
+        typer.echo(
+            f"| {variant_name} | {values['n']} "
+            f"| {hit1} "
+            f"| {recall5} "
+            f"| {recall10} "
+            f"| {mrr} "
+            f"| {ndcg10} "
+            f"| {values['filter_violations']} |"
+        )
 
 
 @app.command("evaluate-pilot")

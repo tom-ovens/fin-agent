@@ -21,12 +21,18 @@ from finagent.news.coverage import NewsCoverage
 from finagent.news.storage import parse_news_tags
 from finagent.news.tagging import EntityTagger
 from finagent.retrieval.query import (
+    build_multi_queries,
     expand_metric_query,
     normalize_reporting_period,
     parse_reporting_period,
 )
 from finagent.retrieval.search import bm25_search, parse_as_of, prefilter_chunks
 from finagent.storage import read_prices
+
+
+def _optional_text(value: object) -> str | None:
+    text = str(value).strip() if value is not None else ""
+    return text if text and text.lower() not in {"nan", "none", "null"} else None
 
 
 class Evidence(BaseModel):
@@ -41,6 +47,9 @@ class Evidence(BaseModel):
     source_link: str | None = None
     date_estimated: bool | None = None
     related_tickers: list[str] = Field(default_factory=list)
+    source_name: str | None = None
+    publisher: str | None = None
+    metadata_only: bool = False
 
 
 class AssistantTicker(BaseModel):
@@ -345,8 +354,12 @@ def _document_evidence(
             ]
         estimated_dates: dict[str, bool] = {}
         news_path = retrieval.root / "data" / "parquet" / "news.parquet"
+        news_sources: dict[str, tuple[str | None, str | None]] = {}
         if kind == "news" and not subset.empty and news_path.is_file():
-            metadata = pd.read_parquet(news_path, columns=["uuid", "date_estimated"])
+            metadata = pd.read_parquet(
+                news_path,
+                columns=["uuid", "date_estimated", "source", "publisher"],
+            )
             estimated_dates = dict(
                 zip(
                     metadata["uuid"].astype(str),
@@ -354,10 +367,35 @@ def _document_evidence(
                     strict=True,
                 )
             )
+            news_sources = {
+                str(row.uuid): (
+                    _optional_text(getattr(row, "source", None)),
+                    _optional_text(getattr(row, "publisher", None)),
+                )
+                for row in metadata.itertuples(index=False)
+            }
         if query:
-            expanded_query = expand_metric_query(query)
-            ranked = bm25_search(subset, expanded_query, limit=per_kind * 3)
-            ids = [str(item["chunk_id"]) for item in ranked]
+            queries = build_multi_queries(
+                query,
+                ticker=ticker,
+                company_name=retrieval.stocks[ticker].name,
+                reporting_period=reporting_period,
+            )
+            ranked, _mode, _ = retrieval.multi_query_search(
+                queries=queries,
+                ticker=ticker,
+                as_of=as_of,
+                limit=per_kind * 3,
+            )
+            allowed_chunk_ids = set(subset["chunk_id"].astype(str))
+            ids = [
+                str(item["chunk_id"])
+                for item in ranked
+                if str(item["chunk_id"]) in allowed_chunk_ids
+            ]
+            if not ids:
+                fallback = bm25_search(subset, expand_metric_query(query), limit=per_kind * 3)
+                ids = [str(item["chunk_id"]) for item in fallback]
         else:
             ids = (
                 subset.sort_values("published_at", ascending=False)["chunk_id"].astype(str).tolist()
@@ -389,9 +427,12 @@ def _document_evidence(
             if kind == "news" and detail.text.strip():
                 title = detail.text.splitlines()[0]
             date_estimated = None
+            source_name = None
+            publisher = None
             if kind == "news" and detail.section and detail.section.startswith("news:"):
                 news_id = detail.section.removeprefix("news:").rsplit(":", 1)[0]
                 date_estimated = estimated_dates.get(news_id)
+                source_name, publisher = news_sources.get(news_id, (None, None))
             results.append(
                 Evidence(
                     id="",
@@ -403,6 +444,9 @@ def _document_evidence(
                     published_at=published_at,
                     source_link=source_link,
                     date_estimated=date_estimated,
+                    source_name=source_name,
+                    publisher=publisher,
+                    metadata_only=kind == "news",
                 )
             )
             if len(seen) == per_kind:
@@ -446,6 +490,8 @@ def _brief_news(
             "published_at",
             "date_estimated",
             "tickers",
+            "source",
+            "publisher",
         ],
     )
     if news.empty:
@@ -490,6 +536,9 @@ def _brief_news(
                     source_link=_safe_source_link(str(row.url)),
                     date_estimated=bool(row.date_estimated),
                     related_tickers=related,
+                    source_name=_optional_text(getattr(row, "source", None)),
+                    publisher=_optional_text(getattr(row, "publisher", None)),
+                    metadata_only=True,
                 ),
             )
         )
@@ -526,6 +575,8 @@ def question_evidence(
         filing_quarter=quarter,
         reporting_period=reporting_period,
     )
+    if retrieval.last_multi_query_diagnostics:
+        warnings.extend(retrieval.last_multi_query_diagnostics)
     for kind in ("news", "filing"):
         if not any(item.kind == kind for item in documents):
             warnings.append(f"No indexed {kind} passage matched the question.")
@@ -542,17 +593,11 @@ def question_evidence(
 def question_filing_refresh_window(
     request: AssistantRequest, evidence: list[Evidence]
 ) -> tuple[Date, Date, tuple[int, int] | None] | None:
-    """Find a bounded official-filing search window when local filing evidence is missing."""
-    if any(item.kind == "filing" for item in evidence):
-        return None
+    """Return the company filing archive window for a question."""
+    del evidence
+    since = Date(2023, 1, 1)
+    target = request.as_of
     quarter = quarterly_reporting_period(request.question)
-    if quarter is not None:
-        year, number = quarter
-        since = Date(year, 1 + (number - 1) * 3, 1)
-        target = min(request.as_of, Date(year + 1, 12, 31))
-    else:
-        since = max(Date(1970, 1, 1), request.as_of - timedelta(days=365))
-        target = request.as_of
     return (since, target, quarter) if since <= target else None
 
 

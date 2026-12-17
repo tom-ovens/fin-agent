@@ -20,6 +20,9 @@ export interface AssistantEvidence {
   source_link: string | null;
   date_estimated: boolean | null;
   related_tickers: string[];
+  source_name: string | null;
+  publisher: string | null;
+  metadata_only: boolean;
 }
 
 export interface AssistantTicker {

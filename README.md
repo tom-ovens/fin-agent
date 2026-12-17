@@ -68,6 +68,10 @@ retain source feed, original publisher when supplied, language, and regulatory
 item type for AMF feeds. `finagent validate` checks canonical URLs, titles, and
 publication times, and reports seven-day coverage by ticker and feed, including
 untagged and duplicate-source counts.
+News evidence shown in the Assistant is labeled as metadata-only: it contains
+the title and RSS or provider summary, but not the full linked article. Source
+feed and publisher information are displayed where available, and generated
+answers are instructed not to extend claims beyond the supplied metadata.
 
 ## Factors and news candidates
 The user-confirmed symbols in `data/universe/factors.csv` are ingested separately
@@ -142,6 +146,14 @@ metadata from filing chunks, news, staged earnings PDFs and five local ESEF
 annual reports. It keeps low-text and boilerplate-candidate passages, deduplicates
 exact attachment text for indexing, and retains every filing alias.
 
+Company questions use deterministic multi-query retrieval. The original
+question is expanded with recognized financial terms and paired with
+ticker/company/reporting-period variants. BM25 rankings are fused with
+reciprocal-rank fusion, and cached or newly generated small-model dense rankings
+are included when an API key and ticker vectors are available. If dense retrieval
+is unavailable, the Assistant explicitly reports BM25 fallback rather than
+silently treating the search as complete.
+
 Use `finagent embed-chunks --model text-embedding-3-small --estimate-only`
 to estimate a paid embedding run, then add `--confirm-estimate` to execute it.
 The cached vectors are stored under the git-ignored `data/cache/embeddings/`
@@ -152,6 +164,17 @@ uv run finagent search --query "Hermes H1 2026 revenue" --ticker RMS.PA --mode h
 uv run finagent search --query "chiffre d'affaires LVMH" --ticker MC.PA --mode bm25 --as-of 2026-07-28
 uv run finagent search --query "first-half sales" --ticker RMS.PA --mode dense --include-untagged
 ```
+
+Run the cached-only Gold pilot evaluation with:
+
+```bash
+uv run finagent evaluate-gold --include-dense
+```
+
+It reports Hit@1, Recall@5, Recall@10, MRR, nDCG@10 and filter violations for
+BM25 and deterministic multi-query BM25. Cached dense variants are added only
+when their vectors are present. The 30 pilot Gold labels remain
+`reviewed: false`; this command does not establish a model winner.
 
 The default hybrid mode uses reciprocal-rank fusion with k=60 after ticker,
 document-type and Europe/Paris as-of filters. Search results cite filing/page
@@ -250,14 +273,16 @@ falls back to the latest comparable day on or before it; both dates and any sour
 failures are shown. CAC 40 stock prices are displayed in EUR; the price
 Parquet schema does not record currency or perform currency conversion.
 
-For company questions, if no matching indexed filing passage is found, the
-assistant checks official AMF filings for the selected company and indexes
-supported PDFs without creating embeddings. An unambiguous quarter and year
-(such as Q1 2026 or T1 2026) restricts filing matches to titles identifying that
-period; otherwise it checks the preceding year. Publication dates cannot exceed
-the selected **As of** date. Refresh is limited to AMF-verified issuers and
-five new attachments, and source failures or missing coverage appear in the
-data and coverage notes. Automatic period matching is limited to recognized
+For company questions, the assistant refreshes official AMF filings for the
+selected verified issuer from 2023 through the selected **As of** date on every
+question. Metadata and extracted filings are reused; up to 100 pending PDFs may
+be downloaded and indexed in one refresh, with unsupported or oversized PDFs
+deferred. Newly released filings are therefore discovered repeatedly rather than
+only when no existing filing evidence is found. Retrieval filters to an
+explicit quarter, half-year or annual period when recognized, for example
+Q1 2026 or the 2025 results. Publication dates cannot exceed the selected
+**As of** date. Source failures and missing coverage appear in the data and
+coverage notes. Automatic period matching is limited to recognized
 quarter-and-year expressions and may miss releases with ambiguous titles.
 Choose **Show evidence only** or explicitly **Generate with OpenAI**. Generating
 confirms the displayed privacy notice and may incur charges. Company questions

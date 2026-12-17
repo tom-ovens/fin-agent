@@ -14,6 +14,33 @@ from finagent.validation import ValidationReport
 runner = CliRunner()
 
 
+def test_evaluate_gold_cli_prints_cached_metrics(monkeypatch):
+    monkeypatch.setattr(
+        cli,
+        "run_gold_evaluation",
+        lambda root, limit, include_dense: {
+            "variants": {
+                "bm25": {
+                    "n": 26,
+                    "hit1": 0.500,
+                    "recall5": 0.650,
+                    "recall10": 0.700,
+                    "mrr": 0.550,
+                    "ndcg10": 0.600,
+                    "filter_violations": 0,
+                },
+            },
+        },
+    )
+
+    result = runner.invoke(cli.app, ["evaluate-gold", "--limit", "5", "--include-dense"])
+
+    assert result.exit_code == 0
+    assert "Gold-only retrieval evaluation" in result.output
+    assert "bm25" in result.output
+    assert "0.500" in result.output
+
+
 def test_inspect_pdf_page_cli_outputs_table_data_and_reports_missing_file(monkeypatch, tmp_path):
     from finagent.filings.pdf import ExtractedPdfPage, ExtractedPdfTable, PdfPageInspection
 
