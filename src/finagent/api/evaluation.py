@@ -11,6 +11,10 @@ from uuid import uuid4
 
 from finagent.api.eval_models import (
     EvaluationResult,
+    GoldCandidate,
+    GoldCandidateReview,
+    GoldCandidateReviewInput,
+    GoldCandidates,
     MetricsResponse,
     MetricValues,
     NewQuestion,
@@ -177,12 +181,16 @@ class EvaluationService:
         question = self.get_question(data.question_id)
         if question is None:
             raise KeyError(data.question_id)
-        if (
-            data.verdict not in ("question unclear", "system failure")
-            or data.accepted_extra_gold_ids
-            or data.rejected_gold_ids
-        ):
-            raise ValueError("Only question-level flags may be saved as verdicts")
+        gold_verdict_names = {"gold OK", "gold wrong", "other passage also valid"}
+        if data.verdict in gold_verdict_names:
+            self._validate_gold_ids(data.accepted_extra_gold_ids)
+            for gold_id in data.rejected_gold_ids:
+                rows = self.retrieval._rows_for_doc_id(gold_id)
+                chunk = self.retrieval.chunk_detail(gold_id)
+                if rows.empty and chunk is None:
+                    raise ValueError(f"Unknown gold passage ID: {gold_id}")
+        elif data.accepted_extra_gold_ids or data.rejected_gold_ids:
+            raise ValueError("Question-level flags cannot modify Gold passages")
         verdict = Verdict(**data.model_dump(), timestamp=datetime.now(UTC))
         _append_jsonl(self.directory / "review_verdicts.jsonl", verdict.model_dump(mode="json"))
         return verdict
@@ -191,6 +199,118 @@ class EvaluationService:
         for gold_id in gold_ids:
             if self.retrieval.chunk_detail(gold_id) is None:
                 raise ValueError(f"Unknown gold passage ID: {gold_id}")
+
+    def candidate_reviews(self) -> dict[tuple[str, str], GoldCandidateReview]:
+        reviews: dict[tuple[str, str], GoldCandidateReview] = {}
+        path = self.directory / "gold_candidate_reviews.jsonl"
+        for record in _read_jsonl(path):
+            review = GoldCandidateReview.model_validate(record)
+            reviews[(review.question_id, review.chunk_id)] = review
+        return reviews
+
+    def save_candidate_review(self, data: GoldCandidateReviewInput) -> GoldCandidateReview:
+        question = self.get_question(data.question_id)
+        if question is None:
+            raise KeyError(data.question_id)
+        if self.retrieval.chunk_detail(data.chunk_id) is None:
+            raise ValueError(f"Unknown candidate passage ID: {data.chunk_id}")
+
+        review = GoldCandidateReview(**data.model_dump(), timestamp=datetime.now(UTC))
+        _append_jsonl(
+            self.directory / "gold_candidate_reviews.jsonl",
+            review.model_dump(mode="json"),
+        )
+        if data.status == "accepted":
+            self.save_verdict(
+                VerdictInput(
+                    question_id=data.question_id,
+                    verdict="other passage also valid",
+                    notes=data.notes,
+                    accepted_extra_gold_ids=[data.chunk_id],
+                    rejected_gold_ids=[],
+                    reviewer=data.reviewer,
+                )
+            )
+        return review
+
+    def gold_candidates(
+        self,
+        question_id: str,
+        *,
+        depth: int = 20,
+    ) -> GoldCandidates:
+        question = self.get_question(question_id)
+        if question is None:
+            raise KeyError(question_id)
+
+        variants: list[Variant] = [
+            "bm25",
+            "dense_small",
+            "hybrid_small",
+            "dense_large",
+            "hybrid_large",
+        ]
+        results = self.run_variants(question, variants, allow_paid=True, depth=depth)
+        gold_hashes: set[str] = set()
+        for gold_id in question.gold_chunk_ids:
+            rows = self.retrieval._rows_for_doc_id(gold_id)
+            if rows.empty:
+                rows = self.retrieval.chunks.loc[
+                    self.retrieval.chunks["chunk_id"].astype(str).eq(gold_id)
+                ]
+            if not rows.empty:
+                gold_hashes.update(rows["chunk_content_hash"].astype(str))
+
+        candidate_by_hash: dict[str, dict[str, object]] = {}
+        warnings: list[str] = []
+        reviews = self.candidate_reviews()
+        for variant_result in results:
+            warnings.extend(
+                f"{variant_result.variant}: {warning}"
+                for warning in variant_result.warnings
+            )
+            for rank, result in enumerate(variant_result.results, start=1):
+                passage = self.retrieval.chunk_detail(result.chunk_id)
+                if passage is None:
+                    continue
+                rows = self.retrieval._rows_for_result(result.model_dump())
+                content_hash = ""
+                if not rows.empty:
+                    content_hash = str(rows.iloc[0]["chunk_content_hash"])
+                if content_hash and content_hash in gold_hashes:
+                    continue
+                key = content_hash or result.chunk_id
+                candidate = candidate_by_hash.setdefault(
+                    key,
+                    {"chunk_id": result.chunk_id, "passage": passage, "ranks": {}, "scores": {}},
+                )
+                ranks = candidate["ranks"]
+                scores = candidate["scores"]
+                assert isinstance(ranks, dict)
+                assert isinstance(scores, dict)
+                ranks.setdefault(variant_result.variant, rank)
+                scores.setdefault(variant_result.variant, float(result.score))
+
+        candidates: list[GoldCandidate] = []
+        for key, candidate in candidate_by_hash.items():
+            chunk_id = str(candidate["chunk_id"])
+            review = reviews.get((question_id, chunk_id))
+            candidates.append(
+                GoldCandidate(
+                    chunk_id=chunk_id,
+                    passage=candidate["passage"],
+                    ranks=candidate["ranks"],
+                    scores=candidate["scores"],
+                    status=review.status if review else None,
+                )
+            )
+        candidates.sort(
+            key=lambda item: (
+                item.status is not None,
+                min(item.ranks.values(), default=10_000),
+            )
+        )
+        return GoldCandidates(candidates=candidates, warnings=list(dict.fromkeys(warnings)))
 
     def list_questions(
         self,

@@ -21,6 +21,9 @@ import type {
   AssistantResponse,
   AssistantTicker,
   CompanyPriceHistory,
+  GoldCandidateReview,
+  GoldCandidateReviewInput,
+  GoldCandidatesResponse,
 } from "./types";
 
 const API_BASE_URL =
@@ -166,6 +169,26 @@ export async function saveVerdict(verdict: VerdictInput): Promise<Verdict> {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(verdict),
+    }),
+  );
+}
+
+export async function generateGoldCandidates(questionId: string): Promise<GoldCandidatesResponse> {
+  return readJson<GoldCandidatesResponse>(
+    await fetch(`${API_BASE_URL}/eval/gold-candidates/${encodeURIComponent(questionId)}`, {
+      method: "POST",
+    }),
+  );
+}
+
+export async function saveGoldCandidateReview(
+  review: GoldCandidateReviewInput,
+): Promise<GoldCandidateReview> {
+  return readJson<GoldCandidateReview>(
+    await fetch(`${API_BASE_URL}/eval/gold-candidates/reviews`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(review),
     }),
   );
 }

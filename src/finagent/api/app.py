@@ -13,6 +13,9 @@ from fastapi.responses import FileResponse
 from pydantic import TypeAdapter, ValidationError
 
 from finagent.api.eval_models import (
+    GoldCandidateReview,
+    GoldCandidateReviewInput,
+    GoldCandidates,
     MetricsResponse,
     NewQuestion,
     QuestionDetail,
@@ -360,6 +363,22 @@ def create_app(*, root: Path | None = None, service: RetrievalService | None = N
             raise HTTPException(status_code=404, detail="Question not found") from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/eval/gold-candidates/reviews", response_model=GoldCandidateReview, status_code=201)
+    def review_gold_candidate(review: GoldCandidateReviewInput) -> GoldCandidateReview:
+        try:
+            return app.state.evaluation_service.save_candidate_review(review)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Question not found") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/eval/gold-candidates/{question_id}", response_model=GoldCandidates)
+    def generate_gold_candidates(question_id: str) -> GoldCandidates:
+        try:
+            return app.state.evaluation_service.gold_candidates(question_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail="Question not found") from exc
 
     @app.get("/eval/legacy-metrics", response_model=MetricsResponse)
     def eval_legacy_metrics(variants: str = "bm25") -> MetricsResponse:

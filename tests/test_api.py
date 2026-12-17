@@ -950,7 +950,7 @@ def test_eval_verdicts_are_append_only_latest_wins_and_keep_pilot(tmp_path):
         "rejected_gold_ids": ["MC.PA:filing-a#p3"],
         "reviewer": "reviewer",
     }
-    assert client.post("/eval/verdicts", json=verdict).status_code == 422
+    assert client.post("/eval/verdicts", json=verdict).status_code == 201
     verdict["accepted_extra_gold_ids"] = []
     verdict["rejected_gold_ids"] = []
     verdict["verdict"] = "question unclear"
@@ -958,14 +958,14 @@ def test_eval_verdicts_are_append_only_latest_wins_and_keep_pilot(tmp_path):
     verdict["notes"] = "More context needed"
     assert client.post("/eval/verdicts", json=verdict).status_code == 201
     result = client.get("/eval/questions").json()["questions"][0]
-    assert result["gold_chunk_ids"] == ["MC.PA:filing-a#p3"]
+    assert result["gold_chunk_ids"] == ["MC.PA:filing-b#p3"]
     assert result["latest_verdict"]["notes"] == "More context needed"
     lines = (
         (tmp_path / "data" / "eval" / "review_verdicts.jsonl")
         .read_text(encoding="utf-8")
         .splitlines()
     )
-    assert len(lines) == 2
+    assert len(lines) == 3
     assert all(json.loads(line)["timestamp"].endswith("Z") for line in lines)
     assert pilot.read_bytes() == original
 
@@ -1008,6 +1008,48 @@ def test_eval_filters_and_day_cutoff_are_applied_before_ranking(tmp_path):
     detail = client.get("/eval/questions/pilot-02", params={"variants": "bm25"}).json()
     assert detail["variants"][0]["filtered_chunks"] == 0
     assert detail["variants"][0]["results"] == []
+
+
+def test_gold_candidate_generation_uses_all_variants_and_is_deduplicated(tmp_path):
+    client, _, _ = _eval_client(tmp_path)
+    response = client.post("/eval/gold-candidates/pilot-01")
+
+    assert response.status_code == 200
+    data = response.json()
+    assert isinstance(data["candidates"], list)
+    assert len({item["chunk_id"] for item in data["candidates"]}) == len(data["candidates"])
+
+
+def test_gold_candidate_reviews_are_append_only(tmp_path):
+    client, _, _ = _eval_client(tmp_path)
+    for status in ("rejected", "unclear", "accepted"):
+        response = client.post(
+            "/eval/gold-candidates/reviews",
+            json={
+                "question_id": "pilot-01",
+                "chunk_id": "chunk:b",
+                "status": status,
+                "notes": status,
+                "reviewer": "reviewer",
+            },
+        )
+        assert response.status_code == 201
+
+    records = (
+        (tmp_path / "data" / "eval" / "gold_candidate_reviews.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    )
+    assert len(records) == 3
+    assert client.post(
+        "/eval/gold-candidates/reviews",
+        json={
+            "question_id": "pilot-01",
+            "chunk_id": "unknown",
+            "status": "rejected",
+            "reviewer": "reviewer",
+        },
+    ).status_code == 422
 
 
 def test_eval_gold_can_be_reviewed_without_running_a_search(tmp_path, monkeypatch):

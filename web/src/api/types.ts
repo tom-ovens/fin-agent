@@ -172,6 +172,34 @@ export interface Verdict extends VerdictInput {
   timestamp: string;
 }
 
+export type GoldCandidateStatus = "accepted" | "rejected" | "unclear";
+
+export interface GoldCandidate {
+  chunk_id: string;
+  passage: ChunkDetail;
+  ranks: Partial<Record<EvalVariant, number>>;
+  scores: Partial<Record<EvalVariant, number>>;
+  warnings: string[];
+  status: GoldCandidateStatus | null;
+}
+
+export interface GoldCandidatesResponse {
+  candidates: GoldCandidate[];
+  warnings: string[];
+}
+
+export interface GoldCandidateReviewInput {
+  question_id: string;
+  chunk_id: string;
+  status: GoldCandidateStatus;
+  notes: string;
+  reviewer: string;
+}
+
+export interface GoldCandidateReview extends GoldCandidateReviewInput {
+  timestamp: string;
+}
+
 export interface EvalQuestion {
   id: string;
   question: string;

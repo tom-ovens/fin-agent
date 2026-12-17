@@ -103,6 +103,37 @@ class QuestionDetail(BaseModel):
     variants: list[VariantResult]
 
 
+GoldCandidateStatus = Literal["accepted", "rejected", "unclear"]
+
+
+class GoldCandidate(BaseModel):
+    chunk_id: str
+    passage: ChunkDetail
+    ranks: dict[Variant, int] = Field(default_factory=dict)
+    scores: dict[Variant, float] = Field(default_factory=dict)
+    warnings: list[str] = Field(default_factory=list)
+    status: GoldCandidateStatus | None = None
+
+
+class GoldCandidates(BaseModel):
+    candidates: list[GoldCandidate]
+    warnings: list[str] = Field(default_factory=list)
+
+
+class GoldCandidateReviewInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    question_id: str = Field(min_length=1)
+    chunk_id: str = Field(min_length=1)
+    status: GoldCandidateStatus
+    notes: str = Field(default="", max_length=10000)
+    reviewer: str = Field(min_length=1, max_length=200)
+
+
+class GoldCandidateReview(GoldCandidateReviewInput):
+    timestamp: datetime
+
+
 class MetricValues(BaseModel):
     n: int
     hit1: float | None
