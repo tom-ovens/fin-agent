@@ -69,6 +69,7 @@ from finagent.filings.archive import read_filing_year_status, record_filing_year
 from finagent.generation import OpenAIAnswerProvider, answer_with_evidence, summarize_daily_news
 from finagent.market.yahoo import YahooFinanceProvider
 from finagent.news.coverage import read_news_coverage, record_news_coverage
+from finagent.retrieval.query import parse_reporting_period
 
 
 def create_app(*, root: Path | None = None, service: RetrievalService | None = None) -> FastAPI:
@@ -382,9 +383,26 @@ def create_app(*, root: Path | None = None, service: RetrievalService | None = N
             if question is None:
                 raise KeyError(question_id)
             target = question.as_of_date or datetime.now(ZoneInfo("Europe/Paris")).date()
-            years = re.findall(r"\b20\d{2}\b", question.question)
-            start_year = int(years[-1]) if years else 2023
-            end_year = int(years[-1]) if years else target.year
+            question_years = [
+                int(value)
+                for value in re.findall(r"\b20\d{2}\b", question.question)
+            ]
+            parsed_period = parse_reporting_period(question.question)
+            period_year_match = (
+                re.search(r"\b20\d{2}\b", parsed_period)
+                if parsed_period
+                else None
+            )
+            target_year = (
+                question_years[0]
+                if question_years
+                else int(period_year_match.group()) if period_year_match else target.year
+            )
+            comparison_years = [
+                value for value in question_years if value < target_year
+            ]
+            start_year = min(comparison_years) if comparison_years else target_year
+            end_year = target_year
             start_year = max(2023, start_year)
             end_year = min(end_year, target.year)
 

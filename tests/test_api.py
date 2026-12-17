@@ -1045,6 +1045,50 @@ def test_multiple_accepted_gold_candidates_are_unioned(tmp_path):
     assert "chunk:b" in result["question"]["gold_chunk_ids"]
 
 
+def test_comparison_question_prioritizes_target_year_and_allows_prior_quarter(tmp_path):
+    service = _fixture_service(tmp_path)
+    app = create_app(root=tmp_path, service=service)
+    evaluation = app.state.evaluation_service
+    question = QuestionSummary(
+        id="pilot-comparison",
+        question="What revenue did the company report in Q1 2026, compared with Q1 2025?",
+        ticker="MC.PA",
+        type="numeric_lookup",
+        language="en",
+        answerable=True,
+        original_gold_ids=[],
+        gold_chunk_ids=[],
+        reviewed=False,
+    )
+
+    assert evaluation._evaluation_year_range(question) == (2025, 2026)
+
+    row = service.chunks.iloc[0]
+    service.filings.loc[0, "title"] = "Q1 2025 Results"
+    assert evaluation._filing_matches_period(
+        question,
+        row,
+        pd.Timestamp("2025-04-22T16:00:00Z"),
+    )
+
+    service.filings.loc[0, "title"] = "FY2025 Results"
+    assert evaluation._filing_matches_period(
+        question,
+        row,
+        pd.Timestamp("2026-02-01T16:00:00Z"),
+    )
+
+    target_score = evaluation._period_score(
+        question,
+        "Q1 2026 revenue was 100 million.",
+    )
+    comparison_score = evaluation._period_score(
+        question,
+        "Q1 2025 revenue was 90 million.",
+    )
+    assert target_score > comparison_score
+
+
 def test_q1_period_filter_rejects_past_and_wrong_quarter_reports(tmp_path):
     service = _fixture_service(tmp_path)
     app = create_app(root=tmp_path, service=service)

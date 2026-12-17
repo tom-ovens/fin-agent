@@ -263,12 +263,15 @@ class EvaluationService:
     def _evaluation_year_range(self, question: QuestionSummary) -> tuple[int, int]:
         period = parse_reporting_period(question.question)
         if period:
-            period_years = [int(value) for value in re.findall(r"\b20\d{2}\b", period)]
-            if period_years:
-                year = period_years[-1]
+            question_years = [int(value) for value in re.findall(r"\b20\d{2}\b", question.question)]
+            if question_years:
+                year = question_years[0]
                 if question.as_of_date:
                     year = min(year, question.as_of_date.year)
-                return max(year, 2023), year
+                all_years = [int(value) for value in re.findall(r"\b20\d{2}\b", question.question)]
+                comparison_years = [value for value in all_years if value < year]
+                start = min(comparison_years) if comparison_years else year
+                return max(start, 2023), year
         years = [int(value) for value in re.findall(r"\b20\d{2}\b", question.question)]
         if years:
             start = end = years[-1]
@@ -294,6 +297,32 @@ class EvaluationService:
             month = quarter_match.group(1)
             return date(year, int(month) * 3, (31, 30, 30, 31)[int(month) - 1])
         return date(year, 12, 31)
+
+    def _comparison_periods(self, question: QuestionSummary) -> tuple[str, list[str]]:
+        period = parse_reporting_period(question.question)
+        if not period:
+            return "", []
+        period_label = re.sub(r"\b20\d{2}\b$", "", period).strip()
+        question_years = [
+            int(value)
+            for value in re.findall(r"\b20\d{2}\b", question.question)
+        ]
+        if not question_years:
+            return period, []
+        target_year = question_years[0]
+        all_years = sorted(
+            {
+                int(value)
+                for value in re.findall(r"\b20\d{2}\b", question.question)
+                if int(value) < target_year
+            },
+            reverse=True,
+        )
+        comparisons = [
+            f"{period_label} {year}".strip()
+            for year in all_years
+        ]
+        return f"{period_label} {target_year}".strip(), comparisons
 
     def _filing_matches_period(
         self,
@@ -328,17 +357,29 @@ class EvaluationService:
             if not match.empty:
                 title = str(match.iloc[0].get("title") or "")
                 metadata_period = str(match.iloc[0].get("reporting_period") or "")
-        title_text = (
-            title
-            if title and title.lower() not in {"nan", "none", "null"}
-            else metadata_period
+        title_text = " ".join(
+            value
+            for value in (
+                title,
+                metadata_period,
+                str(row_dict.get("reporting_period") or ""),
+            )
+            if value and value.lower() not in {"nan", "none", "null"}
         ).lower()
 
-        period_upper = period.upper()
+        target_period, comparison_periods = self._comparison_periods(question)
+        period_upper = target_period.upper()
         year_match = re.search(r"\b20\d{2}\b", period_upper)
         year = year_match.group() if year_match else ""
 
-        period_end = self._period_end_date(period)
+        title_year_match = re.search(r"20\d{2}", title_text)
+        title_year = title_year_match.group() if title_year_match else year
+        title_period = re.sub(r"\b20\d{2}\b$", "", period_upper).strip()
+        period_end = self._period_end_date(
+            f"{title_period} {title_year}".strip()
+            if title_year
+            else target_period
+        )
         if period_end is not None:
             try:
                 published_date = pd.Timestamp(published_at).tz_convert("Europe/Paris").date()
@@ -347,11 +388,17 @@ class EvaluationService:
             if published_date is not None and published_date < period_end:
                 return False
 
-        if (
-            year
-            and year not in title_text
-            and not re.search(rf"\b(?:fy|fy)?\s*{re.escape(year)}\b", title_text)
-        ):
+        allowed_year_values = {int(year)} if year else set()
+        allowed_year_values.update(
+            int(match)
+            for comparison in comparison_periods
+            for match in re.findall(r"\b20\d{2}\b", comparison)
+        )
+        title_year_values = {
+            int(match)
+            for match in re.findall(r"20\d{2}", title_text)
+        }
+        if title_year_values and not title_year_values.intersection(allowed_year_values):
             return False
 
         explicit_labels = {
@@ -361,7 +408,12 @@ class EvaluationService:
             "q4": bool(re.search(r"\b(?:q4|q 4|t4|fourth quarter|quatrieme trimestre)\b", title_text)),
             "h1": bool(re.search(r"\b(?:h1|s1|first half|first-half|half year|premier semestre)\b", title_text)),
             "h2": bool(re.search(r"\b(?:h2|s2|second half|second-half|deuxieme semestre)\b", title_text)),
-            "fy": bool(re.search(r"\b(?:fy|annual|year|urd|rapport annuel|annee)\b", title_text)),
+            "fy": bool(
+                re.search(
+                    r"\b(?:annual|year|urd|rapport annuel|annee)\b|fy(?:\s*|[-_/]?)?20\d{2}",
+                    title_text,
+                )
+            ),
         }
 
         if "Q1" in period_upper:
@@ -400,17 +452,25 @@ class EvaluationService:
         if not period:
             return 0
         normalized = re.sub(r"\s+", " ", text.lower())
-        period_upper = period.upper()
+        target_period, _ = self._comparison_periods(question)
+        period_upper = target_period.upper()
         year_match = re.search(r"\b20\d{2}\b", period_upper)
         year = year_match.group() if year_match else ""
+        question_years = {
+            int(value)
+            for value in re.findall(r"\b20\d{2}\b", question.question)
+        }
         score = 0
         if year:
             if year in normalized:
-                score += 4
+                score += 40
             else:
                 wrong_years = re.findall(r"\b20\d{2}\b", normalized)
                 if wrong_years and all(wrong != year for wrong in wrong_years):
                     score -= 12
+        for comparison_year in question_years:
+            if year and comparison_year != int(year) and str(comparison_year) in normalized:
+                score += 8
         quarter_match = re.search(r"\bQ([1-4])\b", period_upper)
         if quarter_match:
             quarter = quarter_match.group(1)
