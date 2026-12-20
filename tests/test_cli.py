@@ -18,7 +18,7 @@ def test_evaluate_gold_cli_prints_cached_metrics(monkeypatch):
     monkeypatch.setattr(
         cli,
         "run_gold_evaluation",
-        lambda root, limit, include_dense: {
+        lambda root, limit, include_dense, frozen=True, split="all": {
             "variants": {
                 "bm25": {
                     "n": 26,

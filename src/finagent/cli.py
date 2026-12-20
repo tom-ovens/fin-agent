@@ -950,13 +950,25 @@ def evaluate_gold(
         bool,
         typer.Option("--include-dense", help="Use only cached dense vectors."),
     ] = True,
+    frozen: Annotated[
+        bool,
+        typer.Option("--frozen", help="Use the frozen reviewed Gold set."),
+    ] = True,
+    split: Annotated[
+        str,
+        typer.Option("--split", help="Evaluation split: all, dev or test."),
+    ] = "all",
 ) -> None:
     """Run a cached-only Gold-only retrieval evaluation."""
+    if split not in {"all", "dev", "test"}:
+        raise typer.BadParameter("Use --split all, dev or test")
     try:
         report = run_gold_evaluation(
             Path.cwd(),
             limit=limit,
             include_dense=include_dense,
+            frozen=frozen,
+            split=split,
         )
     except (FileNotFoundError, OSError, RuntimeError, ValueError) as exc:
         raise typer.BadParameter(str(exc)) from exc

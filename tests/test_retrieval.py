@@ -23,6 +23,7 @@ from finagent.retrieval.search import (
     dense_search,
     multi_query_fusion,
     parse_as_of,
+    period_rerank,
     prefilter_chunks,
     reciprocal_rank_fusion,
 )
@@ -189,6 +190,21 @@ def test_filters_apply_before_ranking():
 
     assert len(ai) == 1
     assert set(untagged["ticker"].fillna("untagged")) == {"AI.PA", "untagged"}
+
+
+def test_period_rerank_prioritizes_target_year():
+    ranking = [
+        {"doc_id": "a", "score": 3.0, "text": "Q1 2025 revenue was 90 million"},
+        {"doc_id": "b", "score": 2.0, "text": "Q1 2026 revenue was 100 million"},
+    ]
+    reranked = period_rerank(
+        ranking,
+        "What was Q1 2026 revenue?",
+        "Q1 2026",
+        limit=10,
+    )
+    assert reranked[0]["doc_id"] == "b"
+    assert reranked[0]["mode"] == "period_rerank"
 
 
 def test_rrf_uses_per_path_ranks():

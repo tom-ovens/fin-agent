@@ -104,6 +104,56 @@ def dense_search(
     return _aggregate(scores, chunks, limit, "dense")
 
 
+def period_rerank(
+    ranking: list[dict[str, object]],
+    question: str,
+    reporting_period: str | None,
+    *,
+    limit: int,
+) -> list[dict[str, object]]:
+    """Reorder candidates by exact reporting-period and target-year evidence."""
+    if not reporting_period:
+        return ranking[:limit]
+
+    period = unicodedata.normalize("NFKD", reporting_period.casefold())
+    period = "".join(char for char in period if not unicodedata.combining(char))
+    year_match = re.search(r"20\d{2}", period)
+    target_year = year_match.group() if year_match else ""
+    period_tokens = set(re.findall(r"[a-z0-9]+", period))
+
+    reranked: list[tuple[float, int, dict[str, object]]] = []
+    for original_rank, item in enumerate(ranking, start=1):
+        text = unicodedata.normalize("NFKD", str(item.get("text") or "").casefold())
+        text = "".join(char for char in text if not unicodedata.combining(char))
+        text_tokens = set(re.findall(r"[a-z0-9]+", text))
+        score = float(item.get("score") or 0.0)
+
+        if target_year:
+            if target_year in text:
+                score += 40.0
+            else:
+                wrong_years = re.findall(r"20\d{2}", text)
+                if wrong_years and all(value != target_year for value in wrong_years):
+                    score -= 12.0
+
+        overlap = len(period_tokens & text_tokens)
+        score += overlap * 8.0
+        reranked.append((score, original_rank, item))
+
+    reranked.sort(key=lambda value: (-value[0], value[1]))
+    result = []
+    for score, original_rank, item in reranked[:limit]:
+        result.append(
+            {
+                **item,
+                "score": score,
+                "mode": "period_rerank",
+                "original_rank": original_rank,
+            }
+        )
+    return result
+
+
 def reciprocal_rank_fusion(
     bm25_results: list[dict[str, object]],
     dense_results: list[dict[str, object]],

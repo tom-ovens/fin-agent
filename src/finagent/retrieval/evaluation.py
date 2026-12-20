@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 from collections import defaultdict
 from datetime import date
 from pathlib import Path
@@ -19,6 +20,7 @@ from finagent.retrieval.search import (
     bm25_search,
     dense_search,
     multi_query_fusion,
+    period_rerank,
     prefilter_chunks,
     reciprocal_rank_fusion,
 )
@@ -198,11 +200,17 @@ def run_gold_evaluation(
     *,
     limit: int = 10,
     include_dense: bool = True,
+    frozen: bool = True,
+    split: str = "all",
 ) -> dict[str, object]:
     """Run a cached-only Gold evaluation without creating embeddings or paid calls."""
     chunks_path = root / "data/parquet/retrieval_chunks.parquet"
     embeddings_path = root / "data/parquet/chunk_embeddings.parquet"
-    questions_path = root / "data/eval/pilot_questions.jsonl"
+    questions_path = (
+        root / "data/eval/frozen_gold_v1.jsonl"
+        if frozen
+        else root / "data/eval/pilot_questions.jsonl"
+    )
     chunks = read_retrieval_chunks(chunks_path)
     embeddings = (
         read_chunk_embeddings(embeddings_path)
@@ -214,6 +222,12 @@ def run_gold_evaluation(
         for line in questions_path.read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
+    if split != "all":
+        questions = [
+            question
+            for question in questions
+            if str(question.get("split") or "all") == split
+        ]
     cache = EmbeddingCache(root / "data/cache/embeddings")
     variants: dict[str, dict[str, object]] = {}
     dense_available = include_dense and not embeddings.empty
@@ -232,6 +246,18 @@ def run_gold_evaluation(
                 include_untagged=False,
             )
             reporting_period = parse_reporting_period(str(question["question"]))
+            question_years = [
+                int(value)
+                for value in re.findall(r"20\d{2}", str(question["question"]))
+            ]
+            if question_years:
+                target_year = question_years[0]
+                start_year = min(question_years)
+                end_year = max(question_years)
+                selected = selected.loc[
+                    pd.to_datetime(selected["published_at"], utc=True, errors="coerce")
+                    .dt.year.between(min(start_year, target_year), end_year)
+                ]
             queries = build_multi_queries(
                 str(question["question"]),
                 ticker=ticker,
@@ -272,6 +298,25 @@ def run_gold_evaluation(
                         k=60,
                         limit=limit,
                     )
+            row_variants["period_rerank_bm25"] = period_rerank(
+                bm25,
+                str(question["question"]),
+                reporting_period,
+                limit=limit,
+            )
+            row_variants["period_rerank_multi"] = period_rerank(
+                multi_bm25,
+                str(question["question"]),
+                reporting_period,
+                limit=limit,
+            )
+            if "multi_query_hybrid" in row_variants:
+                row_variants["period_rerank_hybrid"] = period_rerank(
+                    list(row_variants["multi_query_hybrid"]),
+                    str(question["question"]),
+                    reporting_period,
+                    limit=limit,
+                )
             variants[str(question["id"])] = row_variants
     finally:
         cache.close()
@@ -305,7 +350,7 @@ def calculate_gold_metrics(
 
         for question in answerable:
             gold = {str(value) for value in question["gold_chunk_ids"]}
-            ranking = variants[str(question["id"])][variant_name]
+            ranking = variants[str(question["id"])].get(variant_name, [])
             ids = [str(result["doc_id"]) for result in ranking]
             ranks = [rank for rank, doc_id in enumerate(ids[:10], start=1) if doc_id in gold]
             first = ranks[0] if ranks else None
@@ -343,7 +388,8 @@ def calculate_gold_metrics(
         empty_gold = [
             str(question["id"])
             for question in questions
-            if not question.get("gold_chunk_ids") and variants[str(question["id"])][variant_name]
+            if not question.get("gold_chunk_ids")
+            and variants[str(question["id"])].get(variant_name, [])
         ]
         empty_gold_with_candidates = len(empty_gold)
         by_variant[variant_name] = {
