@@ -1155,7 +1155,9 @@ def test_gold_candidate_generation_uses_one_year_scoped_company_corpus(tmp_path)
 
 
 def test_gold_candidate_generation_includes_reviewed_status(tmp_path):
-    client, _, _ = _eval_client(tmp_path)
+    client, service, _ = _eval_client(tmp_path)
+    # Both fixture chunks share a content hash, so gold exclusion would drop them both.
+    service.chunks.loc[1, "chunk_content_hash"] = "different-text-hash"
     first = client.post("/eval/gold-candidates/pilot-01")
     assert first.status_code == 200
     candidates = first.json()["candidates"]
