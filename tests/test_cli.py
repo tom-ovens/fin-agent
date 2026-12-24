@@ -818,3 +818,62 @@ def test_evaluate_gold_cli_rejects_missing_gold_file(tmp_path):
 
     assert result.exit_code != 0
     assert "Gold file not found" in result.output
+
+
+def _patch_index_paths(monkeypatch, tmp_path):
+    chunks_path = tmp_path / "retrieval_chunks.parquet"
+    sources_path = tmp_path / "chunk_sources.parquet"
+    monkeypatch.setattr(cli, "RETRIEVAL_CHUNKS_PATH", chunks_path)
+    monkeypatch.setattr(cli, "CHUNK_SOURCES_PATH", sources_path)
+    monkeypatch.setattr(cli, "FILINGS_PATH", tmp_path / "filings.parquet")
+    monkeypatch.setattr(cli, "FILING_CHUNKS_PATH", tmp_path / "filing_chunks.parquet")
+    monkeypatch.setattr(cli, "NEWS_PATH", tmp_path / "news.parquet")
+    monkeypatch.setattr(
+        cli,
+        "build_deferred_esef_corpus",
+        lambda root, existing_source_record_ids: ([], [], [], 0.0),
+    )
+    monkeypatch.setattr(cli, "_write_deferred_index_report", lambda *args, **kwargs: None)
+    monkeypatch.setattr(cli, "upsert_retrieval_chunks", lambda chunks, path: len(chunks))
+    monkeypatch.setattr(cli, "upsert_chunk_sources", lambda sources, path: len(sources))
+    chunks_path.write_bytes(b"existing")
+    pd.DataFrame({"source_record_id": ["F1", "news:n1"]}).to_parquet(sources_path)
+    pd.DataFrame({"filing_id": ["F1", "F2", "F2"]}).to_parquet(tmp_path / "filing_chunks.parquet")
+    pd.DataFrame({"uuid": ["n1", "n2"]}).to_parquet(tmp_path / "news.parquet")
+    return chunks_path, sources_path
+
+
+def test_index_chunks_adds_unindexed_filings_and_news(monkeypatch, tmp_path):
+    chunks_path, _ = _patch_index_paths(monkeypatch, tmp_path)
+    calls = []
+
+    def fake_build(root, **kwargs):
+        calls.append(kwargs)
+        return ["chunk"], ["source"]
+
+    monkeypatch.setattr(cli, "build_full_corpus", fake_build)
+
+    result = runner.invoke(cli.app, ["index-chunks"])
+
+    assert result.exit_code == 0, result.output
+    assert calls == [{"filing_ids": {"F2"}, "news_ids": {"n2"}, "include_staged": False}]
+    assert "Indexing 1 new filings and 1 new news items." in result.output
+    assert chunks_path.is_file()
+
+
+def test_index_chunks_rebuild_replaces_existing_index(monkeypatch, tmp_path):
+    chunks_path, sources_path = _patch_index_paths(monkeypatch, tmp_path)
+    calls = []
+
+    def fake_build(root, **kwargs):
+        calls.append(kwargs)
+        return ["chunk"], ["source"]
+
+    monkeypatch.setattr(cli, "build_full_corpus", fake_build)
+
+    result = runner.invoke(cli.app, ["index-chunks", "--rebuild"])
+
+    assert result.exit_code == 0, result.output
+    assert calls == [{}]
+    assert not chunks_path.exists()
+    assert not sources_path.exists()

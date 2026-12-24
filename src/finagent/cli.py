@@ -580,20 +580,62 @@ def serve_demo(
     )
 
 
+def _unindexed_source_ids(existing_source_ids: set[str]) -> tuple[set[str], set[str]]:
+    """Return stored filing IDs and news UUIDs that have no retrieval source alias yet."""
+    filing_ids: set[str] = set()
+    news_ids: set[str] = set()
+    if FILING_CHUNKS_PATH.is_file():
+        stored = pd.read_parquet(FILING_CHUNKS_PATH, columns=["filing_id"])
+        filing_ids = set(stored["filing_id"].dropna().astype(str)) - existing_source_ids
+    if NEWS_PATH.is_file():
+        stored = pd.read_parquet(NEWS_PATH, columns=["uuid"])
+        news_ids = {
+            uuid
+            for uuid in stored["uuid"].dropna().astype(str)
+            if f"news:{uuid}" not in existing_source_ids
+        }
+    return filing_ids, news_ids
+
+
 @app.command("index-chunks")
-def index_chunks() -> None:
+def index_chunks(
+    rebuild: Annotated[
+        bool,
+        typer.Option(
+            "--rebuild",
+            help="Rebuild the retrieval index from scratch instead of updating it.",
+        ),
+    ] = False,
+) -> None:
     """Build or incrementally update retrieval chunks and source aliases."""
     from time import perf_counter
 
     started = perf_counter()
     try:
-        if RETRIEVAL_CHUNKS_PATH.is_file():
+        if rebuild and RETRIEVAL_CHUNKS_PATH.is_file():
+            chunks, sources = build_full_corpus(Path.cwd())
+            RETRIEVAL_CHUNKS_PATH.unlink()
+            CHUNK_SOURCES_PATH.unlink(missing_ok=True)
+            existing_source_ids: set[str] = set()
+        elif RETRIEVAL_CHUNKS_PATH.is_file():
             chunks: list = []
             sources: list = []
-            existing_source_ids: set[str] = set()
+            existing_source_ids = set()
             if CHUNK_SOURCES_PATH.is_file():
                 existing_aliases = read_chunk_sources(CHUNK_SOURCES_PATH)
                 existing_source_ids = set(existing_aliases["source_record_id"].dropna().astype(str))
+            new_filing_ids, new_news_ids = _unindexed_source_ids(existing_source_ids)
+            if new_filing_ids or new_news_ids:
+                chunks, sources = build_full_corpus(
+                    Path.cwd(),
+                    filing_ids=new_filing_ids,
+                    news_ids=new_news_ids,
+                    include_staged=False,
+                )
+                typer.echo(
+                    f"Indexing {len(new_filing_ids)} new filings and "
+                    f"{len(new_news_ids)} new news items."
+                )
             if FILINGS_PATH.is_file():
                 filings = read_filings(FILINGS_PATH)
                 deferred = filings.loc[filings["extraction_status"].astype(str).eq("deferred")]
@@ -616,7 +658,6 @@ def index_chunks() -> None:
                     existing_source_ids -= stale_ids
         else:
             chunks, sources = build_full_corpus(Path.cwd())
-            existing_source_ids = set()
         chunk_count = upsert_retrieval_chunks(chunks, RETRIEVAL_CHUNKS_PATH)
         source_count = upsert_chunk_sources(sources, CHUNK_SOURCES_PATH)
 

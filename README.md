@@ -151,6 +151,9 @@ It is a diagnostic only; existing ingestion continues to use plain page text.
 metadata from filing chunks, news, staged earnings PDFs and five local ESEF
 annual reports. It keeps low-text and boilerplate-candidate passages, deduplicates
 exact attachment text for indexing, and retains every filing alias.
+On an existing index it adds filings and news that have no source alias yet;
+`finagent index-chunks --rebuild` rebuilds the index from scratch, for example
+after a chunker change.
 
 Company questions use deterministic multi-query retrieval. The original
 question is expanded with recognized financial terms and paired with

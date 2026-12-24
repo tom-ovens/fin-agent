@@ -799,3 +799,18 @@
   conversion; a judge from the same model family can be lenient with its own
   outputs; one run per question does not measure sampling variance. With 29
   questions, the results show failure modes, not a significant score.
+
+## 057 - Incremental index-chunks covers new sources, plus --rebuild
+- Date: 2026-12-24
+- Decision: on an existing index, `index-chunks` now indexes every stored
+  filing and news item that has no source alias yet, instead of only deferred
+  ESEF packages. `--rebuild` builds the full corpus first and only then
+  replaces `retrieval_chunks.parquet` and `chunk_sources.parquet`.
+- Why: newly extracted filings were silently left out of an existing index, and
+  the only way to pick up a chunker change was to delete the files by hand.
+  This is how gold-v1 came to be frozen on an index mixing two chunker versions.
+- Alternatives: always rebuild (slow on the full corpus), or compare content
+  hashes per filing to detect re-extracted documents.
+- Trade-offs: a filing that is re-extracted under the same ID is not re-indexed
+  incrementally; use `--rebuild` after re-extraction or a chunker change.
+  Embeddings are keyed by content hash, so a rebuild reuses cached vectors.
