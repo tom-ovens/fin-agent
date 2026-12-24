@@ -16,8 +16,8 @@ def test_esef_audit_corpus_has_expected_source_share():
     esef = chunks.loc[chunks["source_type"].eq("annual_report_esef")]
 
     assert len(esef) >= 68_000
-    assert len(esef) == 68_984
-    assert int(esef["text"].fillna("").map(len).sum()) == 99_608_304
+    assert len(esef) == 80_138
+    assert int(esef["text"].fillna("").map(len).sum()) == 114_915_812
 
 
 @pytest.mark.parametrize(
