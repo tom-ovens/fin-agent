@@ -59,12 +59,7 @@ def record_news_coverage(
             "SELECT status FROM news_ingestion_coverage WHERE date = ?",
             (coverage_date.isoformat(),),
         ).fetchone()
-        if (
-            existing
-            and existing[0] == "full"
-            and status != "full"
-            and not allow_downgrade
-        ):
+        if existing and existing[0] == "full" and status != "full" and not allow_downgrade:
             status = "full"
         connection.execute(
             """

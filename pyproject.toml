@@ -39,6 +39,10 @@ packages = ["src/finagent"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "-m 'not local_data'"
+markers = [
+    "local_data: reads the git-ignored data/ corpus; run with `uv run pytest -m local_data`",
+]
 
 [tool.ruff]
 line-length = 100

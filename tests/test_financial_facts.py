@@ -536,6 +536,7 @@ def test_validate_financial_facts_flags_conflicting_mapped_concepts(tmp_path):
     }
 
 
+@pytest.mark.local_data
 @pytest.mark.parametrize(
     ("ticker", "filename", "isin"),
     [(ticker, filename, isin) for ticker, (filename, isin) in SAMPLE_PACKAGES.items()],

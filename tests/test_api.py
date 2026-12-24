@@ -1149,9 +1149,7 @@ def test_gold_candidate_generation_uses_one_year_scoped_company_corpus(tmp_path)
     assert data["start_year"] == 2023
     assert data["end_year"] == 2026
     assert data["corpus_chunk_count"] >= 0
-    assert set(data).issuperset(
-        {"corpus_chunk_count", "corpus_filing_count", "corpus_news_count"}
-    )
+    assert set(data).issuperset({"corpus_chunk_count", "corpus_filing_count", "corpus_news_count"})
 
 
 def test_gold_candidate_generation_includes_reviewed_status(tmp_path):
@@ -1166,14 +1164,17 @@ def test_gold_candidate_generation_includes_reviewed_status(tmp_path):
     records_path = tmp_path / "data" / "eval" / "gold_candidate_reviews.jsonl"
     records_path.parent.mkdir(parents=True, exist_ok=True)
     records_path.write_text(
-        json.dumps({
-            "question_id": "pilot-01",
-            "chunk_id": target_chunk_id,
-            "status": "rejected",
-            "notes": "",
-            "reviewer": "reviewer",
-            "timestamp": "2026-01-01T00:00:00Z",
-        }) + "\n",
+        json.dumps(
+            {
+                "question_id": "pilot-01",
+                "chunk_id": target_chunk_id,
+                "status": "rejected",
+                "notes": "",
+                "reviewer": "reviewer",
+                "timestamp": "2026-01-01T00:00:00Z",
+            }
+        )
+        + "\n",
         encoding="utf-8",
     )
 
@@ -1209,15 +1210,18 @@ def test_gold_candidate_reviews_are_append_only(tmp_path):
         .splitlines()
     )
     assert len(records) == 3
-    assert client.post(
-        "/eval/gold-candidates/reviews",
-        json={
-            "question_id": "pilot-01",
-            "chunk_id": "unknown",
-            "status": "rejected",
-            "reviewer": "reviewer",
-        },
-    ).status_code == 422
+    assert (
+        client.post(
+            "/eval/gold-candidates/reviews",
+            json={
+                "question_id": "pilot-01",
+                "chunk_id": "unknown",
+                "status": "rejected",
+                "reviewer": "reviewer",
+            },
+        ).status_code
+        == 422
+    )
 
 
 def test_eval_gold_can_be_reviewed_without_running_a_search(tmp_path, monkeypatch):

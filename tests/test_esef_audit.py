@@ -4,6 +4,8 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+pytestmark = pytest.mark.local_data
+
 
 def test_esef_audit_corpus_has_expected_source_share():
     chunks_path = Path("data/parquet/retrieval_chunks.parquet")

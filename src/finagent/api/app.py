@@ -383,30 +383,25 @@ def create_app(*, root: Path | None = None, service: RetrievalService | None = N
             if question is None:
                 raise KeyError(question_id)
             target = question.as_of_date or datetime.now(ZoneInfo("Europe/Paris")).date()
-            question_years = [
-                int(value)
-                for value in re.findall(r"\b20\d{2}\b", question.question)
-            ]
+            question_years = [int(value) for value in re.findall(r"\b20\d{2}\b", question.question)]
             parsed_period = parse_reporting_period(question.question)
-            period_year_match = (
-                re.search(r"\b20\d{2}\b", parsed_period)
-                if parsed_period
-                else None
-            )
+            period_year_match = re.search(r"\b20\d{2}\b", parsed_period) if parsed_period else None
             target_year = (
                 question_years[0]
                 if question_years
-                else int(period_year_match.group()) if period_year_match else target.year
+                else int(period_year_match.group())
+                if period_year_match
+                else target.year
             )
-            comparison_years = [
-                value for value in question_years if value < target_year
-            ]
+            comparison_years = [value for value in question_years if value < target_year]
             start_year = min(comparison_years) if comparison_years else target_year
             end_year = target_year
             start_year = max(2023, start_year)
             end_year = min(end_year, target.year)
 
-            state_path = app.state.retrieval_service.root / "data" / "state" / "filings-archive.sqlite3"
+            state_path = (
+                app.state.retrieval_service.root / "data" / "state" / "filings-archive.sqlite3"
+            )
             retrieval = app.state.retrieval_service
             for year in range(start_year, end_year + 1):
                 if read_filing_year_status(state_path, question.ticker, year) == "complete":
@@ -417,13 +412,15 @@ def create_app(*, root: Path | None = None, service: RetrievalService | None = N
                 if target_end < year_start:
                     continue
                 with app.state.brief_lock:
-                    retrieval, refresh_warnings = app.state.question_refresher.refresh_question_filings(
-                        retrieval,
-                        question.ticker,
-                        year_start,
-                        target_end,
-                        quarter=None,
-                        max_attachments=100,
+                    retrieval, refresh_warnings = (
+                        app.state.question_refresher.refresh_question_filings(
+                            retrieval,
+                            question.ticker,
+                            year_start,
+                            target_end,
+                            quarter=None,
+                            max_attachments=100,
+                        )
                     )
                     update_retrieval(retrieval)
                 status = (

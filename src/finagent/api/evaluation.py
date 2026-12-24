@@ -303,10 +303,7 @@ class EvaluationService:
         if not period:
             return "", []
         period_label = re.sub(r"\b20\d{2}\b$", "", period).strip()
-        question_years = [
-            int(value)
-            for value in re.findall(r"\b20\d{2}\b", question.question)
-        ]
+        question_years = [int(value) for value in re.findall(r"\b20\d{2}\b", question.question)]
         if not question_years:
             return period, []
         target_year = question_years[0]
@@ -318,10 +315,7 @@ class EvaluationService:
             },
             reverse=True,
         )
-        comparisons = [
-            f"{period_label} {year}".strip()
-            for year in all_years
-        ]
+        comparisons = [f"{period_label} {year}".strip() for year in all_years]
         return f"{period_label} {target_year}".strip(), comparisons
 
     def _filing_matches_period(
@@ -376,9 +370,7 @@ class EvaluationService:
         title_year = title_year_match.group() if title_year_match else year
         title_period = re.sub(r"\b20\d{2}\b$", "", period_upper).strip()
         period_end = self._period_end_date(
-            f"{title_period} {title_year}".strip()
-            if title_year
-            else target_period
+            f"{title_period} {title_year}".strip() if title_year else target_period
         )
         if period_end is not None:
             try:
@@ -394,20 +386,29 @@ class EvaluationService:
             for comparison in comparison_periods
             for match in re.findall(r"\b20\d{2}\b", comparison)
         )
-        title_year_values = {
-            int(match)
-            for match in re.findall(r"20\d{2}", title_text)
-        }
+        title_year_values = {int(match) for match in re.findall(r"20\d{2}", title_text)}
         if title_year_values and not title_year_values.intersection(allowed_year_values):
             return False
 
         explicit_labels = {
             "q1": bool(re.search(r"\b(?:q1|q 1|t1|first quarter|premier trimestre)\b", title_text)),
-            "q2": bool(re.search(r"\b(?:q2|q 2|t2|second quarter|deuxieme trimestre)\b", title_text)),
-            "q3": bool(re.search(r"\b(?:q3|q 3|t3|third quarter|troisieme trimestre)\b", title_text)),
-            "q4": bool(re.search(r"\b(?:q4|q 4|t4|fourth quarter|quatrieme trimestre)\b", title_text)),
-            "h1": bool(re.search(r"\b(?:h1|s1|first half|first-half|half year|premier semestre)\b", title_text)),
-            "h2": bool(re.search(r"\b(?:h2|s2|second half|second-half|deuxieme semestre)\b", title_text)),
+            "q2": bool(
+                re.search(r"\b(?:q2|q 2|t2|second quarter|deuxieme trimestre)\b", title_text)
+            ),
+            "q3": bool(
+                re.search(r"\b(?:q3|q 3|t3|third quarter|troisieme trimestre)\b", title_text)
+            ),
+            "q4": bool(
+                re.search(r"\b(?:q4|q 4|t4|fourth quarter|quatrieme trimestre)\b", title_text)
+            ),
+            "h1": bool(
+                re.search(
+                    r"\b(?:h1|s1|first half|first-half|half year|premier semestre)\b", title_text
+                )
+            ),
+            "h2": bool(
+                re.search(r"\b(?:h2|s2|second half|second-half|deuxieme semestre)\b", title_text)
+            ),
             "fy": bool(
                 re.search(
                     r"\b(?:annual|year|urd|rapport annuel|annee)\b|fy(?:\s*|[-_/]?)?20\d{2}",
@@ -417,9 +418,9 @@ class EvaluationService:
         }
 
         if "Q1" in period_upper:
-            return (explicit_labels["q1"] or explicit_labels["fy"] or not any(explicit_labels.values())) and not any(
-                explicit_labels[name] for name in ("q2", "q3", "q4", "h2")
-            )
+            return (
+                explicit_labels["q1"] or explicit_labels["fy"] or not any(explicit_labels.values())
+            ) and not any(explicit_labels[name] for name in ("q2", "q3", "q4", "h2"))
         if "Q2" in period_upper:
             return (explicit_labels["q2"] or not any(explicit_labels.values())) and not any(
                 explicit_labels[name] for name in ("q1", "q3", "q4", "h1", "h2")
@@ -429,13 +430,13 @@ class EvaluationService:
                 explicit_labels[name] for name in ("q1", "q2", "q4", "h1", "h2")
             )
         if "Q4" in period_upper:
-            return (explicit_labels["q4"] or explicit_labels["fy"] or not any(explicit_labels.values())) and not any(
-                explicit_labels[name] for name in ("q1", "q2", "q3", "h1", "h2")
-            )
+            return (
+                explicit_labels["q4"] or explicit_labels["fy"] or not any(explicit_labels.values())
+            ) and not any(explicit_labels[name] for name in ("q1", "q2", "q3", "h1", "h2"))
         if "H1" in period_upper:
-            return (explicit_labels["h1"] or explicit_labels["fy"] or not any(explicit_labels.values())) and not any(
-                explicit_labels[name] for name in ("q1", "q2", "q3", "q4", "h2")
-            )
+            return (
+                explicit_labels["h1"] or explicit_labels["fy"] or not any(explicit_labels.values())
+            ) and not any(explicit_labels[name] for name in ("q1", "q2", "q3", "q4", "h2"))
         if "H2" in period_upper:
             return (explicit_labels["h2"] or not any(explicit_labels.values())) and not any(
                 explicit_labels[name] for name in ("q1", "q2", "q3", "q4", "h1")
@@ -456,10 +457,7 @@ class EvaluationService:
         period_upper = target_period.upper()
         year_match = re.search(r"\b20\d{2}\b", period_upper)
         year = year_match.group() if year_match else ""
-        question_years = {
-            int(value)
-            for value in re.findall(r"\b20\d{2}\b", question.question)
-        }
+        question_years = {int(value) for value in re.findall(r"\b20\d{2}\b", question.question)}
         score = 0
         if year:
             if year in normalized:
@@ -488,11 +486,17 @@ class EvaluationService:
                 if wrong != f"q{quarter}" and re.search(rf"\b{wrong}\b", normalized):
                     score -= 20
         elif "H1" in period_upper:
-            score += 12 if re.search(r"\b(?:h1|s1|first half|premier semestre)\b", normalized) else 0
+            score += (
+                12 if re.search(r"\b(?:h1|s1|first half|premier semestre)\b", normalized) else 0
+            )
         elif "H2" in period_upper:
-            score += 12 if re.search(r"\b(?:h2|s2|second half|deuxieme semestre)\b", normalized) else 0
+            score += (
+                12 if re.search(r"\b(?:h2|s2|second half|deuxieme semestre)\b", normalized) else 0
+            )
         elif "FY" in period_upper:
-            score += 12 if re.search(r"\b(?:fy|annual|year|rapport annuel|urd)\b", normalized) else 0
+            score += (
+                12 if re.search(r"\b(?:fy|annual|year|rapport annuel|urd)\b", normalized) else 0
+            )
         return score
 
     def _evaluation_corpus(
@@ -504,16 +508,16 @@ class EvaluationService:
 
         start_year, end_year = self._evaluation_year_range(question)
         chunks = self.retrieval.chunks.copy()
-        chunks = chunks.loc[
-            chunks["ticker"].astype(str).str.upper().eq(question.ticker.upper())
-        ]
+        chunks = chunks.loc[chunks["ticker"].astype(str).str.upper().eq(question.ticker.upper())]
         published = pd.to_datetime(chunks["published_at"], utc=True, errors="coerce")
         start = pd.Timestamp(f"{start_year}-01-01", tz="UTC")
         end = pd.Timestamp(f"{end_year}-12-31 23:59:59.999999", tz="UTC")
         if question.as_of_date:
-            end = pd.Timestamp(
-                datetime.combine(question.as_of_date, datetime.max.time())
-            ).tz_localize("Europe/Paris").tz_convert("UTC")
+            end = (
+                pd.Timestamp(datetime.combine(question.as_of_date, datetime.max.time()))
+                .tz_localize("Europe/Paris")
+                .tz_convert("UTC")
+            )
         chunks = chunks.loc[published.notna() & published.between(start, end)]
 
         period = parse_reporting_period(question.question)
@@ -551,9 +555,7 @@ class EvaluationService:
     ) -> tuple[pd.DataFrame, list[str]]:
         embeddings = self.retrieval.embeddings
         model_embeddings = (
-            embeddings.loc[embeddings["model_id"].eq(model)]
-            if not embeddings.empty
-            else embeddings
+            embeddings.loc[embeddings["model_id"].eq(model)] if not embeddings.empty else embeddings
         )
         vector_hashes = (
             set(model_embeddings["chunk_content_hash"].astype(str))
@@ -604,7 +606,9 @@ class EvaluationService:
             [
                 self.retrieval.embeddings
                 if not self.retrieval.embeddings.empty
-                else pd.DataFrame(columns=["model_id", "chunk_content_hash", "dimensions", "vector"]),
+                else pd.DataFrame(
+                    columns=["model_id", "chunk_content_hash", "dimensions", "vector"]
+                ),
                 pd.DataFrame(
                     [
                         {
@@ -673,8 +677,7 @@ class EvaluationService:
         reviews = self.candidate_reviews()
         for variant_result in results:
             warnings.extend(
-                f"{variant_result.variant}: {warning}"
-                for warning in variant_result.warnings
+                f"{variant_result.variant}: {warning}" for warning in variant_result.warnings
             )
             for rank, result in enumerate(variant_result.results, start=1):
                 passage = self.retrieval.chunk_detail(result.chunk_id)
@@ -714,10 +717,7 @@ class EvaluationService:
         candidates.sort(
             key=lambda item: (
                 min(item.ranks.values(), default=10_000),
-                -sum(
-                    len(item.ranks) * 1000 - rank
-                    for variant, rank in item.ranks.items()
-                ),
+                -sum(len(item.ranks) * 1000 - rank for variant, rank in item.ranks.items()),
                 item.chunk_id,
             )
         )
@@ -919,7 +919,10 @@ class EvaluationService:
                     dense_by_model[model] = (
                         dense,
                         count_for_model,
-                        "\n".join([item for item in coverage_warnings if item] + ([warning] if warning else [])),
+                        "\n".join(
+                            [item for item in coverage_warnings if item]
+                            + ([warning] if warning else [])
+                        ),
                     )
                 dense, count, warning = dense_by_model[model]
                 if count < len(chunks):
