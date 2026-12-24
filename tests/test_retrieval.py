@@ -9,7 +9,7 @@ from finagent.retrieval.chunker import (
     is_low_text,
 )
 from finagent.retrieval.embeddings import EmbeddingCache, embed_uncached
-from finagent.retrieval.evaluation import calculate_gold_metrics
+from finagent.retrieval.evaluation import calculate_gold_metrics, resolve_gold_to_ranked_ids
 from finagent.retrieval.ingestion import build_deferred_esef_corpus
 from finagent.retrieval.models import ChunkSource, RetrievalChunk
 from finagent.retrieval.query import (
@@ -441,3 +441,41 @@ def test_deferred_esef_second_run_is_incremental(tmp_path):
     assert second_chunks == []
     assert second_sources == []
     assert second_report[0]["status"] == "already_indexed"
+
+
+def test_resolve_gold_maps_passage_ids_to_ranked_parent_ids():
+    chunks = pd.DataFrame(
+        {
+            "chunk_id": ["chunk:a", "chunk:b", "chunk:c"],
+            "parent_chunk_ids": ['["F1#p1#c0"]', '["F1#p1#c0"]', '["F1#p2#c0", "F2#p1#c0"]'],
+        }
+    )
+    questions = [
+        {"id": "q1", "gold_chunk_ids": ["F1#p1#c0", "chunk:a", "chunk:b", "chunk:c"]},
+        {"id": "q2", "gold_chunk_ids": ["chunk:missing"]},
+        {"id": "q3", "gold_chunk_ids": []},
+    ]
+
+    resolved, counts = resolve_gold_to_ranked_ids(questions, chunks)
+
+    assert resolved[0]["gold_chunk_ids"] == ["F1#p1#c0", "F1#p2#c0", "F2#p1#c0"]
+    assert resolved[1]["gold_chunk_ids"] == ["chunk:missing"]
+    assert resolved[2]["gold_chunk_ids"] == []
+    assert counts == {"gold_ids": 5, "resolved": 4, "unresolved": 1}
+    assert questions[0]["gold_chunk_ids"][1] == "chunk:a"
+
+
+def test_mixed_granularity_gold_is_fully_recallable_after_resolution():
+    chunks = pd.DataFrame({"chunk_id": ["chunk:a"], "parent_chunk_ids": ['["F1#p1#c0"]']})
+    questions = [{"id": "q1", "gold_chunk_ids": ["F1#p1#c0", "chunk:a"], "ticker": "AI.PA"}]
+    variants = {
+        "q1": {"bm25": [{"doc_id": "F1#p1#c0", "ticker": "AI.PA", "published_at": "2026-01-01"}]}
+    }
+
+    raw = calculate_gold_metrics(questions, variants)["variants"]["bm25"]
+    resolved, _ = resolve_gold_to_ranked_ids(questions, chunks)
+    fixed = calculate_gold_metrics(resolved, variants)["variants"]["bm25"]
+
+    assert raw["recall5"] == 0.5
+    assert fixed["recall5"] == 1.0
+    assert fixed["hit1"] == 1.0

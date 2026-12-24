@@ -84,9 +84,7 @@ def run_pilot_evaluation(root: Path) -> dict[str, object]:
 
     chunks = read_retrieval_chunks(chunks_path)
     embeddings = (
-        read_chunk_embeddings(embeddings_path)
-        if embeddings_path.is_file()
-        else pd.DataFrame()
+        read_chunk_embeddings(embeddings_path) if embeddings_path.is_file() else pd.DataFrame()
     )
     questions = [
         json.loads(line)
@@ -195,6 +193,42 @@ def run_pilot_evaluation(root: Path) -> dict[str, object]:
     }
 
 
+def resolve_gold_to_ranked_ids(
+    questions: list[dict[str, object]],
+    chunks: pd.DataFrame,
+) -> tuple[list[dict[str, object]], dict[str, int]]:
+    """Express each question's Gold IDs at the granularity that rankings return.
+
+    Rankings return parent IDs (``filing#pN#cK``), while reviewed Gold sets can mix
+    parent IDs with passage IDs (``chunk:<hash>``). A passage ID is replaced by its
+    parent IDs; a parent ID is kept. IDs found in neither form are kept unchanged
+    and counted as unresolved, so missing corpus coverage stays visible.
+    """
+    parents_by_chunk = {
+        str(chunk_id): _parse_parents(parents)
+        for chunk_id, parents in zip(chunks["chunk_id"], chunks["parent_chunk_ids"], strict=True)
+    }
+    known_parents = {parent for parents in parents_by_chunk.values() for parent in parents}
+    counts = {"gold_ids": 0, "resolved": 0, "unresolved": 0}
+    resolved_questions: list[dict[str, object]] = []
+    for question in questions:
+        ranked_ids: list[str] = []
+        for gold_id in (str(value) for value in question.get("gold_chunk_ids") or []):
+            counts["gold_ids"] += 1
+            if gold_id in known_parents:
+                candidates = [gold_id]
+                counts["resolved"] += 1
+            elif parents_by_chunk.get(gold_id):
+                candidates = parents_by_chunk[gold_id]
+                counts["resolved"] += 1
+            else:
+                candidates = [gold_id]
+                counts["unresolved"] += 1
+            ranked_ids.extend(value for value in candidates if value not in ranked_ids)
+        resolved_questions.append({**question, "gold_chunk_ids": ranked_ids})
+    return resolved_questions, counts
+
+
 def run_gold_evaluation(
     root: Path,
     *,
@@ -202,20 +236,23 @@ def run_gold_evaluation(
     include_dense: bool = True,
     frozen: bool = True,
     split: str = "all",
+    gold_file: Path | None = None,
 ) -> dict[str, object]:
-    """Run a cached-only Gold evaluation without creating embeddings or paid calls."""
+    """Run a cached-only Gold evaluation without creating embeddings or paid calls.
+
+    ``gold_file`` overrides the question set chosen by ``frozen``.
+    """
     chunks_path = root / "data/parquet/retrieval_chunks.parquet"
     embeddings_path = root / "data/parquet/chunk_embeddings.parquet"
-    questions_path = (
-        root / "data/eval/frozen_gold_v1.jsonl"
-        if frozen
-        else root / "data/eval/pilot_questions.jsonl"
-    )
+    if gold_file is not None:
+        questions_path = gold_file
+    elif frozen:
+        questions_path = root / "data/eval/frozen_gold_v1.jsonl"
+    else:
+        questions_path = root / "data/eval/pilot_questions.jsonl"
     chunks = read_retrieval_chunks(chunks_path)
     embeddings = (
-        read_chunk_embeddings(embeddings_path)
-        if embeddings_path.is_file()
-        else pd.DataFrame()
+        read_chunk_embeddings(embeddings_path) if embeddings_path.is_file() else pd.DataFrame()
     )
     questions = [
         json.loads(line)
@@ -224,10 +261,9 @@ def run_gold_evaluation(
     ]
     if split != "all":
         questions = [
-            question
-            for question in questions
-            if str(question.get("split") or "all") == split
+            question for question in questions if str(question.get("split") or "all") == split
         ]
+    questions, gold_resolution = resolve_gold_to_ranked_ids(questions, chunks)
     cache = EmbeddingCache(root / "data/cache/embeddings")
     variants: dict[str, dict[str, object]] = {}
     dense_available = include_dense and not embeddings.empty
@@ -247,16 +283,16 @@ def run_gold_evaluation(
             )
             reporting_period = parse_reporting_period(str(question["question"]))
             question_years = [
-                int(value)
-                for value in re.findall(r"20\d{2}", str(question["question"]))
+                int(value) for value in re.findall(r"20\d{2}", str(question["question"]))
             ]
             if question_years:
                 target_year = question_years[0]
                 start_year = min(question_years)
                 end_year = max(question_years)
                 selected = selected.loc[
-                    pd.to_datetime(selected["published_at"], utc=True, errors="coerce")
-                    .dt.year.between(min(start_year, target_year), end_year)
+                    pd.to_datetime(
+                        selected["published_at"], utc=True, errors="coerce"
+                    ).dt.year.between(min(start_year, target_year), end_year)
                 ]
             queries = build_multi_queries(
                 str(question["question"]),
@@ -320,7 +356,9 @@ def run_gold_evaluation(
             variants[str(question["id"])] = row_variants
     finally:
         cache.close()
-    return calculate_gold_metrics(questions, variants)
+    report = calculate_gold_metrics(questions, variants)
+    report["gold_resolution"] = gold_resolution
+    return report
 
 
 def _dcg(relevant_ranks: list[int]) -> float:
