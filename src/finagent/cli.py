@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import random
 import sys
 from contextlib import redirect_stdout
@@ -71,6 +72,12 @@ from finagent.retrieval.evaluation import (
     run_gold_evaluation,
     run_pilot_evaluation,
     write_failure_review,
+)
+from finagent.retrieval.gold_migration import (
+    migrate_gold,
+    read_gold_passages,
+    render_mapping_report,
+    write_jsonl,
 )
 from finagent.retrieval.ingestion import (
     build_deferred_esef_corpus,
@@ -958,10 +965,20 @@ def evaluate_gold(
         str,
         typer.Option("--split", help="Evaluation split: all, dev or test."),
     ] = "all",
+    gold_file: Annotated[
+        Path | None,
+        typer.Option(
+            "--gold-file",
+            help="Gold JSONL to evaluate instead of the frozen set (e.g. a migrated version).",
+        ),
+    ] = None,
 ) -> None:
     """Run a cached-only Gold-only retrieval evaluation."""
     if split not in {"all", "dev", "test"}:
         raise typer.BadParameter("Use --split all, dev or test")
+    if gold_file is not None and not gold_file.is_file():
+        raise typer.BadParameter(f"Gold file not found: {gold_file}")
+    options: dict[str, object] = {"gold_file": gold_file} if gold_file is not None else {}
     try:
         report = run_gold_evaluation(
             Path.cwd(),
@@ -969,6 +986,7 @@ def evaluate_gold(
             include_dense=include_dense,
             frozen=frozen,
             split=split,
+            **options,
         )
     except (FileNotFoundError, OSError, RuntimeError, ValueError) as exc:
         raise typer.BadParameter(str(exc)) from exc
@@ -991,6 +1009,202 @@ def evaluate_gold(
             f"| {ndcg10} "
             f"| {values['filter_violations']} |"
         )
+    resolution = report.get("gold_resolution")
+    if isinstance(resolution, dict) and resolution.get("unresolved"):
+        typer.echo(
+            f"Warning: {resolution['unresolved']} of {resolution['gold_ids']} Gold IDs are "
+            "not in the local index; they count as missed."
+        )
+
+
+@app.command("migrate-gold")
+def migrate_gold_command(
+    passages: Annotated[
+        Path,
+        typer.Option("--passages", help="Frozen Gold passage snapshot (JSONL)."),
+    ] = Path("data/eval/gold_v1_passages.jsonl"),
+    source: Annotated[
+        Path,
+        typer.Option("--source", help="Gold set to migrate (JSONL); never modified."),
+    ] = Path("data/eval/frozen_gold_v1.jsonl"),
+    output: Annotated[
+        Path,
+        typer.Option("--output", help="Migrated Gold set to write (JSONL)."),
+    ] = Path("data/eval/frozen_gold_v1_1.jsonl"),
+    mapping: Annotated[
+        Path,
+        typer.Option("--mapping", help="Per-ID mapping records to write (JSONL)."),
+    ] = Path("data/eval/gold_v1_1_mapping.jsonl"),
+    report: Annotated[
+        Path,
+        typer.Option("--report", help="Markdown review report to write."),
+    ] = Path("docs/gold_migration_review.md"),
+    version: Annotated[
+        str,
+        typer.Option("--version", help="Version label of the migrated set."),
+    ] = "gold-v1.1",
+) -> None:
+    """Map a Gold set onto the current retrieval chunks, without editing the source set."""
+    for path in (passages, source, RETRIEVAL_CHUNKS_PATH, CHUNK_SOURCES_PATH):
+        if not path.is_file():
+            raise typer.BadParameter(f"Missing input: {path}")
+    if output.resolve() == source.resolve():
+        raise typer.BadParameter("--output must differ from --source")
+    questions = [
+        json.loads(line) for line in source.read_text(encoding="utf-8").splitlines() if line.strip()
+    ]
+    snapshot = read_gold_passages(passages)
+    chunks = read_retrieval_chunks(RETRIEVAL_CHUNKS_PATH)
+    sources = read_chunk_sources(CHUNK_SOURCES_PATH)
+    migrated, mappings = migrate_gold(
+        questions,
+        snapshot,
+        chunks,
+        sources,
+        version=version,
+        migrated_at=datetime.now(UTC).date().isoformat(),
+    )
+    write_jsonl(output, migrated)
+    write_jsonl(mapping, (item.model_dump() for item in mappings))
+    chunk_texts = dict(zip(chunks["chunk_id"].astype(str), chunks["text"].astype(str), strict=True))
+    source_version = str(questions[0].get("version") or source.name) if questions else source.name
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text(
+        render_mapping_report(
+            mappings,
+            snapshot,
+            chunk_texts,
+            source_version=source_version,
+            target_version=version,
+        ),
+        encoding="utf-8",
+    )
+    counts = {
+        status: sum(item.status == status for item in mappings)
+        for status in ("kept", "mapped", "lost")
+    }
+    usable = sum(bool(row["gold_chunk_ids"]) for row in migrated)
+    answerable = sum(bool(row["migrated_from_gold_chunk_ids"]) for row in migrated)
+    typer.echo(
+        f"Gold IDs: {counts['kept']} kept, {counts['mapped']} mapped, {counts['lost']} lost."
+    )
+    typer.echo(f"Answerable questions with Gold left: {usable} of {answerable}.")
+    typer.echo(f"Wrote {output}, {mapping} and {report}.")
+
+
+@app.command("evaluate-answers")
+def evaluate_answers(
+    gold_file: Annotated[
+        Path,
+        typer.Option("--gold-file", help="Gold JSONL whose questions are answered."),
+    ] = Path("data/eval/frozen_gold_v1_1.jsonl"),
+    as_of: Annotated[
+        str | None,
+        typer.Option("--as-of", help="As-of date (YYYY-MM-DD) for questions without one."),
+    ] = None,
+    judge: Annotated[
+        bool,
+        typer.Option("--judge", help="Also grade statements with an LLM judge (paid)."),
+    ] = False,
+    confirm_paid: Annotated[
+        bool,
+        typer.Option("--confirm-paid", help="Run the paid model calls after the estimate."),
+    ] = False,
+    output: Annotated[
+        Path | None,
+        typer.Option("--output", help="Per-question results (JSONL)."),
+    ] = None,
+) -> None:
+    """Answer the Gold questions and check abstention, citations and numbers.
+
+    Without --confirm-paid, only the offline estimate is printed.
+    """
+    from finagent.answer_eval import (
+        OpenAIJudgeProvider,
+        chunk_ids_by_evidence_text,
+        estimate_answer_run,
+        run_answer_evaluation,
+        summarize_answer_checks,
+    )
+    from finagent.api.service import RetrievalService
+    from finagent.assistant import question_evidence
+    from finagent.generation import (
+        MAX_COMPLETION_TOKENS,
+        SYSTEM_PROMPT,
+        OpenAIAnswerProvider,
+        answer_with_evidence,
+    )
+
+    if not gold_file.is_file():
+        raise typer.BadParameter(f"Gold file not found: {gold_file}")
+    try:
+        default_as_of = date.fromisoformat(as_of) if as_of else None
+    except ValueError as exc:
+        raise typer.BadParameter("Use --as-of YYYY-MM-DD") from exc
+    questions = [
+        json.loads(line)
+        for line in gold_file.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    retrieval = RetrievalService(root=Path.cwd())
+
+    def evidence_for(request):
+        return question_evidence(retrieval, request)
+
+    estimate = estimate_answer_run(
+        questions,
+        evidence_for,
+        default_as_of=default_as_of,
+        system_prompt_chars=len(SYSTEM_PROMPT),
+        max_output_tokens=MAX_COMPLETION_TOKENS,
+        judge=judge,
+    )
+    typer.echo(
+        f"Estimate: {estimate.generation_calls} generation call(s)"
+        f"{f' and up to {estimate.judge_calls_max} judge call(s)' if judge else ''} "
+        f"for {estimate.questions} questions; about {estimate.input_tokens_estimate:,} input "
+        f"tokens and at most {estimate.output_tokens_max:,} output tokens."
+    )
+    typer.echo("Dense retrieval may also embed a few query variants if vectors are cached.")
+    if not confirm_paid:
+        typer.echo("No model was called. Re-run with --confirm-paid to execute.")
+        return
+    if not os.environ.get("OPENAI_API_KEY"):
+        raise typer.BadParameter("OPENAI_API_KEY is missing from the environment")
+
+    provider = OpenAIAnswerProvider()
+
+    def answer(request, evidence, warnings):
+        return answer_with_evidence(
+            request.question,
+            evidence,
+            warnings,
+            generate=True,
+            provider=provider,
+            language=request.language,
+        )
+
+    checks = run_answer_evaluation(
+        questions,
+        evidence_for,
+        answer,
+        chunk_ids_by_evidence_text(retrieval.chunks),
+        default_as_of=default_as_of,
+        judge=OpenAIJudgeProvider() if judge else None,
+    )
+    destination = output or Path(
+        f"data/cache/answer_eval/run-{datetime.now(UTC):%Y%m%dT%H%M%SZ}.jsonl"
+    )
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(
+        "".join(check.model_dump_json() + "\n" for check in checks), encoding="utf-8"
+    )
+    summary = summarize_answer_checks(checks)
+    typer.echo("Answer evaluation")
+    for key, value in summary.items():
+        shown = "n/a" if value is None else f"{value:.3f}" if isinstance(value, float) else value
+        typer.echo(f"- {key}: {shown}")
+    typer.echo(f"Wrote {destination}.")
 
 
 @app.command("evaluate-pilot")

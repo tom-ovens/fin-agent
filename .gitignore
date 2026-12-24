@@ -8,6 +8,7 @@ data/raw/
 data/state/
 data/parquet/
 data/cache/embeddings/
+data/cache/answer_eval/
 web/node_modules/
 web/dist/
 *.tsbuildinfo

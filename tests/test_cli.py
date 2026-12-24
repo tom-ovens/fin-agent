@@ -792,3 +792,29 @@ def test_validate_command_runs_news_checks_when_news_file_exists(monkeypatch, tm
 
     assert result.exit_code == 1
     assert "ERROR: Found 1 news items with an empty title" in result.output
+
+
+def test_evaluate_gold_cli_passes_gold_file(monkeypatch, tmp_path):
+    gold = tmp_path / "gold.jsonl"
+    gold.write_text("", encoding="utf-8")
+    seen: dict[str, object] = {}
+
+    def fake(root, limit, include_dense, frozen=True, split="all", gold_file=None):
+        seen["gold_file"] = gold_file
+        return {"variants": {}}
+
+    monkeypatch.setattr(cli, "run_gold_evaluation", fake)
+
+    result = runner.invoke(cli.app, ["evaluate-gold", "--gold-file", str(gold)])
+
+    assert result.exit_code == 0
+    assert seen["gold_file"] == gold
+
+
+def test_evaluate_gold_cli_rejects_missing_gold_file(tmp_path):
+    result = runner.invoke(
+        cli.app, ["evaluate-gold", "--gold-file", str(tmp_path / "missing.jsonl")]
+    )
+
+    assert result.exit_code != 0
+    assert "Gold file not found" in result.output
