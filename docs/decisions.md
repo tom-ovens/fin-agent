@@ -727,3 +727,75 @@
   model winner. Missing dense-vector files and corpus changes make baseline
   results incomplete. The command establishes a reproducible local starting
   point, not a production quality threshold.
+
+## 053 - Continuous integration and local-data tests
+- Context: the project had no CI, and some tests read the git-ignored `data/`
+  corpus. Their result depended on the developer's local index (an ESEF audit
+  test failed on a partial local corpus), so `pytest` was not reproducible.
+- Decision: add a GitHub Actions workflow running `uv sync --locked`,
+  `ruff check`, `ruff format --check` and `pytest` on Python 3.12, plus a web job
+  running `npm ci`, `typecheck` and `build`. Tests that read `data/` carry a
+  `local_data` pytest marker and are deselected by default; run them explicitly
+  with `uv run pytest -m local_data` against a full local corpus. Their
+  assertions are unchanged.
+- Alternatives: skip when files are missing only (does not cover partial
+  corpora), commit a corpus snapshot to the repository, or keep no CI.
+- Trade-offs: CI does not check corpus-level invariants or retrieval quality,
+  because the corpus is not versioned. An evaluation gate needs a separate,
+  small versioned fixture corpus and is deferred.
+
+## 054 - Gold IDs resolved to ranked parent IDs
+- Context: rankings return parent IDs (`filing#pN#cK`), but the reviewed
+  `gold-v1` set mixes parent IDs with passage IDs (`chunk:<hash>`): 116 of its
+  143 IDs are passage IDs. Those could never match a ranked ID, yet they counted
+  in the Recall denominator, so the frozen baseline (Recall@5 0.117) measured
+  the label format more than retrieval.
+- Decision: before scoring, `evaluate-gold` replaces each passage ID by its
+  parent IDs and deduplicates; parent IDs are kept. IDs found in neither form
+  stay in the Gold set, count as missed, and are reported as unresolved.
+- Alternatives: rank passages instead of parents (changes every retrieval
+  variant), or drop passage IDs from Gold (loses reviewed evidence).
+- Trade-offs: several reviewed passages of one parent now count once, so
+  Recall is measured per parent passage. Results before this change are not
+  comparable with results after it.
+
+## 055 - Gold migration across chunker versions
+- Context: passage IDs hash the passage text and its context. Commit 6f433a1
+  (structured tables, period routing) changed chunking, but `index-chunks`
+  only adds deferred ESEF packages to an existing index, so the index used to
+  freeze `gold-v1` still held passages from the chunker at ba8ff88. Rebuilt
+  with the current chunker, 0 of the 143 Gold IDs exist; rebuilt with the ba8ff88
+  code from the same raw filings, all EssilorLuxottica Gold IDs are reproduced.
+- Decision: freeze the text, source record and page of every reproducible Gold
+  passage in `data/eval/gold_v1_passages.jsonl` (generated with
+  `scripts/snapshot_gold_passages.py` from a ba8ff88 worktree). `finagent
+  migrate-gold` maps each Gold passage to current passages of the same source
+  page when at least 80% of the tokens of one lie in the other, writes a new
+  set `frozen_gold_v1_1.jsonl` with `mapping_reviewed: false`, a per-ID mapping
+  file and a Markdown review report. `frozen_gold_v1.jsonl` is never modified.
+- Alternatives: evaluate only the old chunker (the current pipeline stays
+  unmeasured), or relabel from scratch (most reliable, several hours of review).
+- Trade-offs: token overlap can map a split table row that does not hold the
+  answer, or miss a passage whose text extraction changed; near misses are
+  listed for review. News Gold whose items are no longer stored cannot be
+  migrated and are reported as lost.
+
+## 056 - Answer-level evaluation
+- Context: retrieval metrics do not show whether the assistant answers,
+  abstains, cites the Gold evidence, or states figures absent from its sources.
+- Decision: `finagent evaluate-answers` answers every Gold question through the
+  production path (`question_evidence`, then `answer_with_evidence`) and
+  records: answer rate on answerable questions, abstention accuracy on the
+  questions without Gold, whether a Gold passage reached the model and was
+  cited, and numbers in statements that do not appear in the cited sources.
+  `--judge` adds one structured LLM call per answer grading each statement as
+  supported, partially supported or unsupported by its cited evidence
+  (`FINAGENT_JUDGE_MODEL`, defaulting to the generation model). The command
+  prints an offline estimate and makes no model call without `--confirm-paid`.
+  Per-question results go to the git-ignored `data/cache/answer_eval/`.
+- Alternatives: judge-only evaluation, reference answers written by hand, or
+  no answer-level metrics.
+- Trade-offs: the number check is a proxy that also flags rounding and unit
+  conversion; a judge from the same model family can be lenient with its own
+  outputs; one run per question does not measure sampling variance. With 29
+  questions, the results show failure modes, not a significant score.

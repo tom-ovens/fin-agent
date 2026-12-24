@@ -2,7 +2,9 @@
 
 Financial assistant agent tracking the CAC 40: ingests prices/volumes, news and company filings, and produces cited daily briefs.
 
-> Work in progress. See `docs/decisions.md` for design choices and `docs/ROADMAP.md` for the plan.
+> Work in progress. Start with [`docs/overview.md`](docs/overview.md) (architecture,
+> results and limits in two minutes). See `docs/decisions.md` for design choices and
+> `docs/ROADMAP.md` for the plan.
 
 ## Quickstart
 ```bash
@@ -14,8 +16,12 @@ uv run finagent ingest-news --provider all --since 2024-01-01
 uv run finagent validate
 uv run finagent detect-moves --date 2026-12-11 --z 2.0
 uv run finagent explain-candidates --date 2026-12-11 --ticker AIR.PA
-uv run pytest
+uv run pytest                 # unit tests; local_data tests are deselected
+uv run pytest -m local_data   # corpus checks against your local data/ index
 ```
+
+CI (`.github/workflows/ci.yml`) runs `ruff check`, `ruff format --check`,
+`pytest` and the frontend type-check and build on every push and pull request.
 
 ## News ingestion
 `finagent ingest-news --since YYYY-MM-DD` reads enabled feeds from
@@ -165,7 +171,7 @@ uv run finagent search --query "chiffre d'affaires LVMH" --ticker MC.PA --mode b
 uv run finagent search --query "first-half sales" --ticker RMS.PA --mode dense --include-untagged
 ```
 
-Run the cached-only Gold pilot evaluation with:
+Run the cached-only Gold evaluation with:
 
 ```bash
 uv run finagent evaluate-gold --include-dense
@@ -173,8 +179,16 @@ uv run finagent evaluate-gold --include-dense
 
 It reports Hit@1, Recall@5, Recall@10, MRR, nDCG@10 and filter violations for
 BM25 and deterministic multi-query BM25. Cached dense variants are added only
-when their vectors are present. The 30 pilot Gold labels remain
-`reviewed: false`; this command does not establish a model winner.
+when their vectors are present. By default it uses the frozen reviewed set
+`gold-v1` (`data/eval/frozen_gold_v1.jsonl`: 29 questions, 25 answerable, fixed
+dev/test split; see [`docs/frozen_eval_baseline.md`](docs/frozen_eval_baseline.md)).
+The original 30 drafts in `pilot_questions.jsonl` stay `reviewed: false` and are
+never edited. With 6 test questions, this set cannot establish a model winner.
+Pass `--gold-file data/eval/frozen_gold_v1_1.jsonl` to evaluate the set migrated
+to the current chunker (`finagent migrate-gold`); current results are in
+[`docs/eval_results_gold_v1_1.md`](docs/eval_results_gold_v1_1.md).
+`finagent evaluate-answers [--judge]` prints an offline estimate for answer-level
+checks and runs the paid model calls only with `--confirm-paid`.
 
 The default hybrid mode uses reciprocal-rank fusion with k=60 after ticker,
 document-type and Europe/Paris as-of filters. Search results cite filing/page
@@ -390,9 +404,9 @@ price moved. This first version uses deterministic local tool orchestration,
 not an autonomous multi-step agent, and provides no investment recommendations.
 
 ## Status
-- [ ] Phase 1: universe + prices/volumes + data quality
+- [x] Phase 1: universe + prices/volumes + data quality
 - [x] Phase 2: Marketaux + RSS news connectors and entity tagging
-- [ ] Phase 3: filings connector
-- [ ] Phase 4: RAG + evaluation set
-- [ ] Phase 5: agent with tools
-- [ ] Phase 6: API, Docker, Cloud Run, CI/CD
+- [x] Phase 3: AMF filings connector, PDF extraction, XBRL facts
+- [x] Phase 4: retrieval (BM25, dense, hybrid) + seed evaluation set (`gold-v1`, 29 questions)
+- [~] Phase 5: assistant and daily brief MVP (deterministic retrieval + cited generation, no tool-using agent yet)
+- [~] Phase 6: CI (lint, format, tests, web build) done; Docker, Cloud Run, eval gate and observability not started

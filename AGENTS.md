@@ -1,37 +1,50 @@
 # AGENTS.md
 
 ## Project goal
-`fin-agent` is a financial assistant agent that tracks CAC 40 stocks. It ingests market data (daily prices and volumes), financial news, and regulated company filings (earnings releases), then answers questions and produces a daily brief with cited sources.
+`fin-agent` is a financial assistant that tracks CAC 40 stocks. It ingests market data (daily prices and volumes, market factors), financial news, and regulated company filings (earnings releases, ESEF annual reports), then answers questions and produces a daily brief with cited sources.
 
 This is a public portfolio project for AI Engineer / Applied AI / Forward Deployed Engineer roles. Priorities: reliability, measurable quality (evaluations), clean engineering, and clear documentation of trade-offs.
 
-## Current scope (phase 1)
-- Universe: the 40 CAC 40 stocks, defined in `data/universe/cac40.csv`.
-- Daily OHLCV prices and volumes, stored as Parquet.
-- Later phases (do NOT build them unless asked): news connector, filings connector, RAG, agent, API, deployment.
+## Current scope
+- Phases 1-4 are built: universe, prices and factors, news (RSS, Marketaux), AMF filings, XBRL facts, retrieval (BM25, dense, hybrid) and the evaluation tooling.
+- Phase 5 is an MVP: a FastAPI backend and React frontend serve the Assistant and the daily brief, using deterministic retrieval followed by one generation step (not an autonomous multi-step agent).
+- Phase 6 (Docker, Cloud Run, observability, CI evaluation gate) is not built; do NOT build it unless asked. Basic CI (lint, format, tests, web build) exists.
+- See `docs/overview.md` for the architecture and current results, and `docs/ROADMAP.md` for the plan.
 
 ## Stack
 - Python 3.12+, managed with `uv` (never use pip directly).
-- pandas, pyarrow, duckdb, pydantic, typer, yfinance.
+- pandas, pyarrow, duckdb, pydantic, typer, yfinance, httpx, feedparser, pymupdf, arelle-release (pinned), fastapi, uvicorn.
+- Frontend: React + TypeScript + Vite in `web/`.
 - Lint/format: `ruff`. Tests: `pytest`. Type hints required on public functions.
-- Later: FastAPI, Docker, vector database, LLM provider, Google Cloud Run.
+- LLM and embeddings: OpenAI (optional, `OPENAI_API_KEY`). Later: Docker, Google Cloud Run.
 
 ## Repository layout
 - `src/finagent/universe.py`: loads and validates the CAC 40 universe.
-- `src/finagent/market/base.py`: `MarketDataProvider` Protocol.
-- `src/finagent/market/yahoo.py`: Yahoo Finance provider (yfinance).
+- `src/finagent/market/`: `MarketDataProvider` Protocol, Yahoo provider, market factors.
 - `src/finagent/storage.py`: Parquet storage with idempotent upserts.
 - `src/finagent/validation.py`: data quality checks.
+- `src/finagent/moves.py`, `exposures.py`, `news/candidates.py`: daily moves (z-scores) and candidate news.
+- `src/finagent/news/`: RSS and Marketaux providers, entity/theme tagging, storage, coverage.
+- `src/finagent/filings/`: AMF info-financiere connector, archives, PDF extraction, reconciliation.
+- `src/finagent/facts/`: offline Inline XBRL fact extraction and the metric registry.
+- `src/finagent/retrieval/`: chunking, ingestion, embeddings, search, query routing, evaluation.
+- `src/finagent/assistant.py`, `generation.py`, `brief_*.py`: evidence assembly, cited generation, daily brief.
+- `src/finagent/api/`: FastAPI app, assistant service and evaluation/review endpoints.
 - `src/finagent/cli.py`: Typer CLI (`uv run finagent ...`).
+- `web/`: React frontend (Assistant and Evaluation pages).
+- `config/`: feeds, filing sources, metrics registry, themes.
 - `tests/`: pytest tests mirroring `src/`.
+- `data/universe/`: tracked reference data. `data/eval/`: tracked evaluation sets and append-only review journals.
+- `data/raw/`, `data/parquet/`, `data/state/`, `data/cache/embeddings/` are git-ignored.
 - `docs/decisions.md`: architecture decision log.
-- `data/raw/` and `data/parquet/` are git-ignored.
 
 ## Commands
 - Install: `uv sync`
 - CLI help: `uv run finagent --help`
-- Tests: `uv run pytest`
+- Tests: `uv run pytest` (tests marked `local_data` read the git-ignored corpus and are deselected by default; run them with `uv run pytest -m local_data`)
 - Lint/format: `uv run ruff check . && uv run ruff format .`
+- Frontend: `cd web && npm ci && npm run typecheck && npm run build`
+- CI: `.github/workflows/ci.yml` runs the same lint, format, test and web checks.
 
 ## Architecture rules
 - Every external data source sits behind an interface (Protocol) so providers can be swapped without touching business logic.
@@ -54,6 +67,7 @@ This is a public portfolio project for AI Engineer / Applied AI / Forward Deploy
 - Retries with backoff on API calls; fail loudly on unexpected schemas.
 - Never hardcode secrets. Use environment variables, documented in `.env.example`. Never commit `.env`.
 - Every new connector or function needs at least one test. Mock network calls.
+- Tests that need the local `data/` corpus must carry the `local_data` marker.
 
 ## Workflow rules for the agent
 - Make small, incremental changes: one feature or fix at a time.
@@ -63,6 +77,8 @@ This is a public portfolio project for AI Engineer / Applied AI / Forward Deploy
 - Run tests and linting after each change and report the results.
 - Suggest a concise Conventional Commits message after each change.
 - When a design choice is made, append an entry to `docs/decisions.md` (context, decision, alternatives, trade-offs).
+- Never edit `data/eval/pilot_questions.jsonl` or `frozen_gold_v1.jsonl`; review journals are append-only.
+- Paid API calls (embeddings, generation) require an estimate and explicit user confirmation first.
 - Do NOT invent data: the universe file must come from the official Euronext CAC 40 composition; if unsure, ask.
 
 ## Definition of done (per feature)

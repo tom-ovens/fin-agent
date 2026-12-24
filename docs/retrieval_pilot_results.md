@@ -1,5 +1,9 @@
 # Retrieval pilot results
 
+> **Superseded (2026-12-23).** These numbers were computed with a Gold-matching
+> bug and on an index that mixed two chunker versions. See
+> [`eval_results_gold_v1_1.md`](eval_results_gold_v1_1.md).
+
 This report uses the full indexed corpus, not the 30-document sample.
 The 30 pilot labels remain `reviewed: false`; results show no significance.
 

@@ -1,5 +1,9 @@
 # Frozen RAG evaluation baseline
 
+> **Superseded (2026-12-23).** These numbers were computed with a Gold-matching
+> bug and on an index that mixed two chunker versions. See
+> [`eval_results_gold_v1_1.md`](eval_results_gold_v1_1.md).
+
 ## Frozen set
 
 - Version: `gold-v1`
